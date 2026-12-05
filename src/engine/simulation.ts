@@ -44,6 +44,7 @@ interface MutableTank {
   color: string;
   isBoss?: boolean;
   isHuman?: boolean;
+  team?: string;
   x: number;
   y: number;
   angle: number;
@@ -120,6 +121,10 @@ export interface SimulationOptions {
   readonly roundIndex: number;
   readonly players: readonly AbstractPlayer[];
   readonly maxDurationSec?: number;
+  /** Optional tankId -> teamId map. Teammates are excluded from ctx.enemies and round ends when <= 1 team remains. */
+  readonly teams?: Readonly<Record<string, string>>;
+  /** Whether bullets/lasers/mines can hit teammates (excluding self). Defaults to true. */
+  readonly friendlyFire?: boolean;
 }
 
 export class TankSimulation {
@@ -133,6 +138,8 @@ export class TankSimulation {
   public time = 0;
 
   private rng: SeededRng;
+  private teams?: Readonly<Record<string, string>>;
+  private friendlyFire: boolean;
   private runners: Map<string, SafeBotRunner> = new Map();
   private tanks: MutableTank[] = [];
   private bullets: MutableBullet[] = [];
@@ -156,6 +163,8 @@ export class TankSimulation {
     this.seed = options.seed;
     this.roundIndex = options.roundIndex;
     this.maxDurationSec = options.maxDurationSec ?? 180;
+    this.teams = options.teams;
+    this.friendlyFire = options.friendlyFire ?? true;
     this.rng = new SeededRng(options.seed ^ ((options.roundIndex + 1) * 0x9e3779b1));
     this.map = generateMaze(this.rng.int(1, 0x7fffffff));
 
@@ -175,6 +184,7 @@ export class TankSimulation {
         color: player.meta.color,
         isBoss: player.meta.isBoss,
         isHuman: player.meta.isHuman,
+        team: this.teams?.[player.meta.id],
         x: spawn.x,
         y: spawn.y,
         angle: spawn.angle,
@@ -272,6 +282,20 @@ export class TankSimulation {
     return { avgMs: r.totalThinkMs / r.thinkCalls, errors: r.errorCount };
   }
 
+  private isTeammate(aId: string, bId: string): boolean {
+    if (aId === bId || !this.teams) return false;
+    const ta = this.teams[aId];
+    return ta !== undefined && ta === this.teams[bId];
+  }
+
+  private getAliveTeams(): Set<string> {
+    const alive = new Set<string>();
+    for (const t of this.tanks) {
+      if (t.alive) alive.add(t.team ?? t.id);
+    }
+    return alive;
+  }
+
   /** Advance simulation by one fixed 1/120s tick. Returns events generated this tick. */
   step(): RoundEvent[] {
     if (this.outcome.finished) return [];
@@ -303,7 +327,9 @@ export class TankSimulation {
         map: this.map,
         self: tankObs[i],
         tanks: tankObs,
-        enemies: tankObs.filter((other) => other.id !== t.id && other.alive),
+        enemies: tankObs.filter(
+          (other) => other.id !== t.id && other.alive && !this.isTeammate(t.id, other.id)
+        ),
         bullets: bulletObs,
         mines: mineObs,
         pickups: pickupObs,
@@ -427,7 +453,8 @@ export class TankSimulation {
 
     // 9) Check round completion (2.0s post-kill grace period for mutual-kill Draw)
     const aliveTanks = this.tanks.filter((t) => t.alive);
-    if (aliveTanks.length <= 1) {
+    const roundDecided = this.teams ? this.getAliveTeams().size <= 1 : aliveTanks.length <= 1;
+    if (roundDecided) {
       if (this.endGraceTimer === null) {
         // If everyone is already dead simultaneously, shorten grace slightly for snappy draw
         this.endGraceTimer = aliveTanks.length === 0 ? 0.6 : CONTEST_PROFILE.roundEndGrace;
@@ -435,10 +462,21 @@ export class TankSimulation {
         this.endGraceTimer -= dt;
         if (this.endGraceTimer <= 0) {
           const survivors = this.tanks.filter((t) => t.alive);
-          const winnerId = survivors.length === 1 ? survivors[0].id : null;
+          const survivingTeams = this.teams ? this.getAliveTeams() : null;
+          let winnerId: string | null = null;
+          let winnerTeam: string | null = null;
+          if (survivingTeams) {
+            if (survivingTeams.size === 1) {
+              winnerTeam = Array.from(survivingTeams)[0];
+              winnerId = survivors.length === 1 ? survivors[0].id : winnerTeam;
+            }
+          } else {
+            winnerId = survivors.length === 1 ? survivors[0].id : null;
+          }
           this.outcome = {
             finished: true,
             winnerId,
+            winnerTeam,
             isDraw: winnerId === null,
             duration: this.time,
           };
@@ -666,6 +704,7 @@ export class TankSimulation {
         if (!candidate.alive) continue;
         // Ignore owner on outgoing segment 0; bounces 1..6 CAN hit owner!
         if (candidate.id === owner.id && seg.bounceIndex === 0) continue;
+        if (!this.friendlyFire && this.isTeammate(owner.id, candidate.id)) continue;
         const h = sweepTank(seg.from, seg.dir, bestDist, WEAPONS.laser.radius, candidate);
         if (h.hit && h.dist < bestDist) {
           bestDist = h.dist;
@@ -830,6 +869,7 @@ export class TankSimulation {
         for (const t of this.tanks) {
           if (!t.alive) continue;
           if (t.id === b.ownerId && b.age < b.selfHitGrace) continue;
+          if (!this.friendlyFire && this.isTeammate(b.ownerId, t.id)) continue;
           const th = sweepTank({ x: b.x, y: b.y }, dir, hitTankDist, b.radius, t);
           if (th.hit && th.dist <= hitTankDist) {
             hitTankDist = th.dist;
@@ -918,7 +958,9 @@ export class TankSimulation {
 
   private steerHomingMissile(b: MutableBullet, dt: number): void {
     // Pick nearest living enemy by BFS distance
-    const enemies = this.tanks.filter((t) => t.alive && t.id !== b.ownerId);
+    const enemies = this.tanks.filter(
+      (t) => t.alive && t.id !== b.ownerId && !this.isTeammate(b.ownerId, t.id)
+    );
     if (enemies.length === 0) return;
 
     const myCell = cellAt(b, this.map);
@@ -990,10 +1032,11 @@ export class TankSimulation {
         continue;
       }
 
-      // Check proximity trigger against ANY living tank (including owner!)
+      // Check proximity trigger against ANY living tank (skip teammates when friendlyFire is off)
       let triggered = false;
       for (const t of this.tanks) {
         if (!t.alive) continue;
+        if (!this.friendlyFire && this.isTeammate(m.ownerId, t.id)) continue;
         if (pointInTank(m, t, m.triggerRadius * 0.5) || distance(m, t) <= m.triggerRadius) {
           triggered = true;
           break;
@@ -1004,6 +1047,7 @@ export class TankSimulation {
         events.push({ type: 'mine_explode', x: m.x, y: m.y });
         for (const t of this.tanks) {
           if (!t.alive) continue;
+          if (!this.friendlyFire && this.isTeammate(m.ownerId, t.id)) continue;
           if (distance(m, t) <= m.blastRadius) {
             this.damageTank(t, m.ownerId, events);
           }
@@ -1033,8 +1077,8 @@ export class TankSimulation {
       color: victim.color,
     });
 
-    // Kills exclude self-kills (matches video footnote: 击杀不含自杀)
-    if (attackerId && attackerId !== victim.id) {
+    // Kills exclude self-kills and friendly-fire kills (matches video footnote: 击杀不含自杀)
+    if (attackerId && attackerId !== victim.id && !this.isTeammate(attackerId, victim.id)) {
       const killer = this.tanks.find((t) => t.id === attackerId);
       if (killer) killer.kills++;
     }

@@ -10,7 +10,7 @@ import {
   FOUR_CONTESTANTS,
   getBotById,
 } from '../src/bots/registry.ts';
-import type { ContestantMatchStats } from '../src/engine/types.ts';
+import type { ContestantMatchStats, RoundEvent } from '../src/engine/types.ts';
 
 function runHeadlessRound(sim: TankSimulation): void {
   while (!sim.getOutcome().finished) {
@@ -159,13 +159,126 @@ function cmdTournament(args: string[]): void {
   console.log('注：开火 = 发射次数（含特殊武器），击杀不含自杀\n');
 }
 
+function cmdSwarm(args: string[]): void {
+  const isFfa = args.includes('--ffa');
+  const friendlyFire = args.includes('--ff') || isFfa;
+  const positional = args.filter((a) => !a.startsWith('--'));
+  const botId = positional[0] ?? 'gemini';
+  const count = Math.max(2, Number(positional[1] ?? 20) || 20);
+  const rounds = Math.max(1, Number(positional[2] ?? 10) || 10);
+  const baseSeed = Number(positional[3] ?? 55500) || 55500;
+
+  const entry = getBotById(botId);
+  if (!entry) {
+    console.error(`Unknown bot "${botId}". Available: claude, gpt, gemini, deepseek, laika`);
+    process.exit(1);
+  }
+
+  const modeLabel = isFfa
+    ? `1v${count} 内斗混战 (FFA)`
+    : friendlyFire
+    ? `1v${count} 不内斗专打 (真实流弹 FF=ON)`
+    : `1v${count} 纯粹集火死斗 (无友伤 FF=OFF)`;
+
+  console.log(`\n=== 极限压力评测 · ${entry.meta.name} ${modeLabel} (${rounds} 局, seed=${baseSeed}) ===\n`);
+
+  let wins = 0;
+  let totalKills = 0;
+  let maxKills = 0;
+  let totalDur = 0;
+  let totalShots = 0;
+  let totalPickups = 0;
+  let totalSelfKills = 0;
+  let totalAvgMs = 0;
+
+  for (let r = 0; r < rounds; r++) {
+    const hero =
+      entry.id === 'laika'
+        ? createLaikaClone('laika_hero', 'Laika-Hero', '#8f44d8')
+        : entry.create();
+    const hunters = Array.from({ length: count }, (_, idx) =>
+      createLaikaClone(`hunter_${idx + 1}`, `L${idx + 1}`, '#333742')
+    );
+    const players = [hero, ...hunters];
+    const teams: Record<string, string> | undefined = isFfa
+      ? undefined
+      : Object.fromEntries([
+          [hero.meta.id, 'solo'],
+          ...hunters.map((h) => [h.meta.id, 'hunters']),
+        ]);
+
+    const sim = new TankSimulation({
+      seed: baseSeed + r * 313,
+      roundIndex: r,
+      players,
+      maxDurationSec: 180,
+      teams,
+      friendlyFire,
+    });
+
+    let heroDeathTime = -1;
+    let heroKiller: string | null = null;
+    let heroPickups = 0;
+    let heroShieldBreaks = 0;
+    let hunterAliveAtDeath = count;
+    let hunterNonHeroDeaths = 0;
+
+    while (!sim.getOutcome().finished) {
+      const evs: RoundEvent[] = sim.step();
+      for (const ev of evs) {
+        if (ev.type === 'pickup' && ev.tankId === hero.meta.id) heroPickups++;
+        if (ev.type === 'shield_break' && ev.tankId === hero.meta.id) heroShieldBreaks++;
+        if (ev.type === 'kill') {
+          if (ev.victimId === hero.meta.id) {
+            heroDeathTime = sim.time;
+            heroKiller = ev.killerId;
+            hunterAliveAtDeath = sim.getTanks().filter((t) => t.id !== hero.meta.id && t.alive).length;
+          } else if (ev.killerId !== hero.meta.id) {
+            hunterNonHeroDeaths++;
+          }
+        }
+      }
+    }
+
+    const out = sim.getOutcome();
+    const hTank = sim.getTanks().find((t) => t.id === hero.meta.id)!;
+    const hStat = sim.getRunnerStats(hero.meta.id);
+    const won = out.winnerId === hero.meta.id;
+    if (won) wins++;
+    const selfKill = heroKiller === hero.meta.id;
+    if (selfKill) totalSelfKills++;
+
+    totalKills += hTank.kills;
+    if (hTank.kills > maxKills) maxKills = hTank.kills;
+    totalDur += won ? out.duration : heroDeathTime >= 0 ? heroDeathTime : out.duration;
+    totalShots += hTank.shots;
+    totalPickups += heroPickups;
+    totalAvgMs += hStat.avgMs;
+
+    const statusStr = won ? '🏆 全歼获胜' : selfKill ? '💀 自杀阵亡' : `💥 阵亡(余${String(hunterAliveAtDeath).padStart(2)})`;
+    const surv = won ? out.duration : heroDeathTime >= 0 ? heroDeathTime : out.duration;
+    console.log(
+      `  第 ${String(r + 1).padStart(2)} 局 | ${statusStr} | 击杀 ${String(hTank.kills).padStart(2)}/${count} | 存活 ${surv.toFixed(1).padStart(5)}s | 开火 ${String(hTank.shots).padStart(3)} | 道具 ${heroPickups} | 破盾 ${heroShieldBreaks} | 敌误伤 ${String(hunterNonHeroDeaths).padStart(2)} | ${hStat.avgMs.toFixed(2)}ms`
+    );
+  }
+
+  console.log('\n--- 1v' + count + ' 汇总 ---');
+  console.log(`  全歼胜率: ${wins}/${rounds} (${((wins / rounds) * 100).toFixed(1)}%)`);
+  console.log(`  场均击杀: ${(totalKills / rounds).toFixed(2)}/${count} (单局最高 ${maxKills}/${count})`);
+  console.log(`  平均存活: ${(totalDur / rounds).toFixed(1)}s | 总开火: ${totalShots} | 总捡道具: ${totalPickups} | 自杀: ${totalSelfKills}`);
+  console.log(`  单帧平均耗时: ${(totalAvgMs / rounds).toFixed(2)}ms\n`);
+}
+
 const [, , sub, ...rest] = process.argv;
 if (sub === 'duel') {
   cmdDuel(rest);
 } else if (sub === 'tournament') {
   cmdTournament(rest);
+} else if (sub === 'swarm') {
+  cmdSwarm(rest);
 } else {
   console.log('Usage:');
   console.log('  npm run duel -- <claude|gpt|gemini|deepseek|laika> [rounds=10] [seed]');
   console.log('  npm run tournament -- [rounds=10] [seed] [--laika-mirror]');
+  console.log('  npm run swarm -- <bot> [count=20] [rounds=10] [seed] [--ff|--ffa]');
 }

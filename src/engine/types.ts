@@ -45,6 +45,7 @@ export interface Tank {
   readonly color: string;
   readonly isBoss?: boolean;
   readonly isHuman?: boolean;
+  readonly team?: string;
   readonly x: number;
   readonly y: number;
   readonly angle: number;
@@ -208,6 +209,7 @@ export type RoundEvent =
 export interface RoundOutcome {
   readonly finished: boolean;
   readonly winnerId: string | null;
+  readonly winnerTeam?: string | null;
   readonly isDraw: boolean;
   readonly duration: number;
 }
