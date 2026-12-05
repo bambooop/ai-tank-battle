@@ -1,0 +1,634 @@
+import { TankSimulation } from '../engine/simulation.ts';
+import { CONTEST_PROFILE, WEAPONS } from '../engine/rules.ts';
+import type { RoundEvent, Tank } from '../engine/types.ts';
+import { drawWeaponBadgeCanvas, roundedRectPath } from './icons.ts';
+
+interface Particle {
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  size: number;
+  color: string;
+  age: number;
+  life: number;
+  kind: 'spark' | 'debris' | 'ring';
+  angle: number;
+  spin: number;
+}
+
+export class ArenaCanvasRenderer {
+  private canvas: HTMLCanvasElement;
+  private ctx: CanvasRenderingContext2D;
+  private particles: Particle[] = [];
+  public showDebug = false;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('2D Canvas context unavailable');
+    this.ctx = ctx;
+  }
+
+  clearEffects(): void {
+    this.particles = [];
+  }
+
+  ingestEvents(events: readonly RoundEvent[]): void {
+    for (const ev of events) {
+      if (ev.type === 'fire') {
+        const color =
+          ev.kind === 'laser'
+            ? WEAPONS.laser.color
+            : ev.kind === 'homing'
+            ? WEAPONS.homing.color
+            : ev.kind === 'frag'
+            ? WEAPONS.frag.color
+            : '#f59f00';
+        for (let i = 0; i < 5; i++) {
+          const spread = (Math.random() - 0.5) * 0.8;
+          const spd = 45 + Math.random() * 80;
+          this.particles.push({
+            x: ev.x,
+            y: ev.y,
+            vx: Math.cos(ev.angle + spread) * spd,
+            vy: Math.sin(ev.angle + spread) * spd,
+            size: 2.2 + Math.random() * 2,
+            color,
+            age: 0,
+            life: 0.14 + Math.random() * 0.08,
+            kind: 'spark',
+            angle: 0,
+            spin: 0,
+          });
+        }
+      } else if (ev.type === 'bounce') {
+        for (let i = 0; i < 3; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const spd = 30 + Math.random() * 55;
+          this.particles.push({
+            x: ev.x,
+            y: ev.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            size: 1.8,
+            color: '#5c606e',
+            age: 0,
+            life: 0.14,
+            kind: 'spark',
+            angle: 0,
+            spin: 0,
+          });
+        }
+      } else if (ev.type === 'pickup') {
+        this.particles.push({
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          size: 32,
+          color: WEAPONS[ev.weapon].color,
+          age: 0,
+          life: 0.32,
+          kind: 'ring',
+          angle: 0,
+          spin: 0,
+        });
+      } else if (ev.type === 'shield_break') {
+        this.particles.push({
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          size: 40,
+          color: WEAPONS.shield.color,
+          age: 0,
+          life: 0.3,
+          kind: 'ring',
+          angle: 0,
+          spin: 0,
+        });
+        for (let i = 0; i < 12; i++) {
+          const a = (i / 12) * Math.PI * 2;
+          const spd = 80 + Math.random() * 90;
+          this.particles.push({
+            x: ev.x,
+            y: ev.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            size: 3,
+            color: '#6ecbf5',
+            age: 0,
+            life: 0.35,
+            kind: 'spark',
+            angle: 0,
+            spin: 0,
+          });
+        }
+      } else if (ev.type === 'frag_explode' || ev.type === 'mine_explode') {
+        const color = ev.type === 'frag_explode' ? WEAPONS.frag.color : '#e8590c';
+        this.particles.push({
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          size: ev.type === 'mine_explode' ? 46 : 36,
+          color,
+          age: 0,
+          life: 0.36,
+          kind: 'ring',
+          angle: 0,
+          spin: 0,
+        });
+        for (let i = 0; i < 16; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const spd = 60 + Math.random() * 140;
+          this.particles.push({
+            x: ev.x,
+            y: ev.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            size: 3 + Math.random() * 3,
+            color: i % 2 === 0 ? color : '#282a32',
+            age: 0,
+            life: 0.35 + Math.random() * 0.2,
+            kind: 'debris',
+            angle: Math.random() * 6,
+            spin: (Math.random() - 0.5) * 14,
+          });
+        }
+      } else if (ev.type === 'kill') {
+        this.particles.push({
+          x: ev.x,
+          y: ev.y,
+          vx: 0,
+          vy: 0,
+          size: 52,
+          color: ev.color === '#ffffff' ? '#282a32' : ev.color,
+          age: 0,
+          life: 0.42,
+          kind: 'ring',
+          angle: 0,
+          spin: 0,
+        });
+        for (let i = 0; i < 24; i++) {
+          const a = Math.random() * Math.PI * 2;
+          const spd = 55 + Math.random() * 175;
+          this.particles.push({
+            x: ev.x,
+            y: ev.y,
+            vx: Math.cos(a) * spd,
+            vy: Math.sin(a) * spd,
+            size: 3.5 + Math.random() * 4.5,
+            color: i % 3 === 0 ? '#23293f' : i % 3 === 1 ? ev.color : '#f76707',
+            age: 0,
+            life: 0.45 + Math.random() * 0.35,
+            kind: 'debris',
+            angle: Math.random() * 6,
+            spin: (Math.random() - 0.5) * 16,
+          });
+        }
+      }
+    }
+  }
+
+  updateParticles(dt: number): void {
+    for (let i = this.particles.length - 1; i >= 0; i--) {
+      const p = this.particles[i];
+      p.age += dt;
+      if (p.age >= p.life) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vx *= 1 - Math.min(0.95, 3.2 * dt);
+      p.vy *= 1 - Math.min(0.95, 3.2 * dt);
+      p.angle += p.spin * dt;
+    }
+  }
+
+  render(sim: TankSimulation): void {
+    const map = sim.map;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const rect = this.canvas.getBoundingClientRect();
+    const targetW = Math.max(320, Math.round(rect.width * dpr));
+    const targetH = Math.max(160, Math.round(rect.height * dpr));
+
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
+    }
+
+    const ctx = this.ctx;
+    ctx.save();
+    ctx.clearRect(0, 0, targetW, targetH);
+
+    // Warm cream background matching video (#f2f1ec)
+    ctx.fillStyle = '#f2f1ec';
+    ctx.fillRect(0, 0, targetW, targetH);
+
+    // Uniform fit transform from logical (1280x640) to canvas pixels with small breathing pad
+    const pad = 6 * dpr;
+    const scaleX = (targetW - pad * 2) / map.width;
+    const scaleY = (targetH - pad * 2) / map.height;
+    const scale = Math.min(scaleX, scaleY);
+    const offsetX = (targetW - map.width * scale) / 2;
+    const offsetY = (targetH - map.height * scale) / 2;
+
+    ctx.translate(offsetX, offsetY);
+    ctx.scale(scale, scale);
+
+    // 1) Dead tank markers (translucent grey circle with X matching video)
+    for (const dm of sim.getDeadMarkers()) {
+      ctx.save();
+      ctx.translate(dm.x, dm.y);
+      ctx.fillStyle = 'rgba(138, 142, 150, 0.28)';
+      ctx.beginPath();
+      ctx.arc(0, 0, 15.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(82, 86, 94, 0.58)';
+      ctx.lineWidth = 2.0;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.moveTo(-4.5, -4.5);
+      ctx.lineTo(4.5, 4.5);
+      ctx.moveTo(4.5, -4.5);
+      ctx.lineTo(-4.5, 4.5);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 2) Floor Pickups (rounded white-fill colored badges)
+    for (const p of sim.getPickups()) {
+      const blink = p.remaining < 4 ? 0.55 + 0.45 * Math.abs(Math.sin(sim.time * 9)) : 1;
+      const pulse = 1 + Math.sin(sim.time * 4 + p.id) * 0.04;
+      drawWeaponBadgeCanvas(ctx, p.type, p.x, p.y, 26 * pulse, blink);
+    }
+
+    // 3) Placed Mines (dark circular body with pulsing crimson-orange core matching video)
+    for (const m of sim.getMines()) {
+      ctx.save();
+      ctx.translate(m.x, m.y);
+      if (m.armed) {
+        ctx.strokeStyle = 'rgba(229, 57, 53, 0.18)';
+        ctx.lineWidth = 1.2;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        ctx.arc(0, 0, m.triggerRadius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+      ctx.fillStyle = '#283044';
+      ctx.beginPath();
+      ctx.arc(0, 0, 8.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#e8590c';
+      ctx.lineWidth = 1.8;
+      ctx.stroke();
+
+      const glow = m.armed ? 0.65 + 0.35 * Math.sin(sim.time * 12 + m.id) : 0.35;
+      ctx.fillStyle = `rgba(255, 59, 48, ${glow})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    // 4) Maze walls (#282a32 crisp dark charcoal with rounded caps)
+    ctx.strokeStyle = '#282a32';
+    ctx.lineWidth = map.wallRadius * 2;
+    ctx.lineCap = 'round';
+    ctx.lineJoin = 'round';
+    ctx.beginPath();
+    for (const w of map.walls) {
+      ctx.moveTo(w.x1, w.y1);
+      ctx.lineTo(w.x2, w.y2);
+    }
+    ctx.stroke();
+
+    // 5) Optional AI Debug Overlay (Laika's bank-shot rays, BFS path, sidestep escape vector)
+    if (this.showDebug) {
+      this.renderDebugOverlay(ctx, sim);
+    }
+
+    // 6) Laser beam trails
+    for (const l of sim.getLasers()) {
+      const t = 1 - l.age / l.duration;
+      if (l.points.length < 2) continue;
+      ctx.save();
+      ctx.lineCap = 'round';
+      ctx.lineJoin = 'round';
+      // Outer crimson glow
+      ctx.strokeStyle = `rgba(223, 32, 92, ${t * 0.35})`;
+      ctx.lineWidth = 11 * t;
+      ctx.beginPath();
+      ctx.moveTo(l.points[0].x, l.points[0].y);
+      for (let i = 1; i < l.points.length; i++) ctx.lineTo(l.points[i].x, l.points[i].y);
+      ctx.stroke();
+      // Crisp bright core
+      ctx.strokeStyle = `rgba(255, 64, 120, ${t})`;
+      ctx.lineWidth = 3.6 * t;
+      ctx.stroke();
+      ctx.strokeStyle = `rgba(255, 235, 240, ${t * 0.9})`;
+      ctx.lineWidth = 1.4 * t;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // 7) Bullets, Homing Missiles, Frag Grenades, and Shards
+    const trails = sim.getBulletTrails();
+    for (const b of sim.getBullets()) {
+      if (b.kind === 'homing') {
+        const tr = trails.get(b.id);
+        if (tr && tr.length > 1) {
+          ctx.save();
+          ctx.strokeStyle = 'rgba(212, 85, 0, 0.35)';
+          ctx.lineWidth = 3.2;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.moveTo(tr[0].x, tr[0].y);
+          for (let i = 1; i < tr.length; i++) ctx.lineTo(tr[i].x, tr[i].y);
+          ctx.stroke();
+          ctx.restore();
+        }
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(b.angle);
+        ctx.fillStyle = WEAPONS.homing.color;
+        ctx.beginPath();
+        ctx.moveTo(7.5, 0);
+        ctx.lineTo(-5, -4.2);
+        ctx.lineTo(-2.5, 0);
+        ctx.lineTo(-5, 4.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      } else if (b.kind === 'frag') {
+        const pulse = 1 + 0.25 * Math.sin(sim.time * 28);
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.fillStyle = WEAPONS.frag.color;
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius * pulse, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(0, 0, 1.7, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (b.kind === 'shard') {
+        ctx.save();
+        ctx.translate(b.x, b.y);
+        ctx.rotate(b.angle);
+        ctx.fillStyle = '#0e8f66';
+        ctx.beginPath();
+        ctx.moveTo(4.2, 0);
+        ctx.lineTo(-3, -2.2);
+        ctx.lineTo(-3, 2.2);
+        ctx.closePath();
+        ctx.fill();
+        ctx.restore();
+      } else {
+        // Classic crisp dark shell dot
+        ctx.fillStyle = '#202229';
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.radius, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // 8) Living Tanks
+    for (const t of sim.getTanks()) {
+      if (!t.alive) continue;
+      this.renderTank(ctx, t, sim.time);
+    }
+
+    // 9) Particles (sparks, rings, debris)
+    for (const p of this.particles) {
+      const alpha = Math.max(0, 1 - p.age / p.life);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      if (p.kind === 'ring') {
+        const rad = p.size * (0.25 + 0.85 * (p.age / p.life));
+        ctx.strokeStyle = p.color;
+        ctx.lineWidth = 3.5 * alpha;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, rad, 0, Math.PI * 2);
+        ctx.stroke();
+      } else if (p.kind === 'debris') {
+        ctx.translate(p.x, p.y);
+        ctx.rotate(p.angle);
+        ctx.fillStyle = p.color;
+        ctx.fillRect(-p.size / 2, -p.size / 2, p.size, p.size * 0.72);
+      } else {
+        ctx.fillStyle = p.color;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    }
+
+    // 10) Floating name labels & held-weapon icons above tanks (drawn last so always crisp & readable)
+    for (const t of sim.getTanks()) {
+      if (!t.alive) continue;
+      this.renderTankLabel(ctx, t);
+    }
+
+    // 11) Unlimited Ammo overdrive indicator (t >= 70s)
+    if (sim.unlimitedAmmo) {
+      ctx.save();
+      const pulse = 0.75 + 0.25 * Math.sin(sim.time * 6);
+      ctx.fillStyle = `rgba(214, 69, 58, ${0.88 * pulse})`;
+      roundedRectPath(ctx, map.width / 2 - 68, 10, 136, 24, 12);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '700 12px system-ui, -apple-system, sans-serif';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('⚡ 无限火力阶段', map.width / 2, 22);
+      ctx.restore();
+    }
+
+    ctx.restore();
+  }
+
+  private renderTank(ctx: CanvasRenderingContext2D, t: Tank, time: number): void {
+    ctx.save();
+    ctx.translate(t.x, t.y);
+
+    // Shield protective halo
+    if (t.hasShield) {
+      const pulse = 1 + Math.sin(time * 7) * 0.05;
+      ctx.save();
+      ctx.fillStyle = 'rgba(46, 168, 230, 0.14)';
+      ctx.strokeStyle = 'rgba(46, 168, 230, 0.85)';
+      ctx.lineWidth = 2.4;
+      ctx.beginPath();
+      ctx.arc(0, 0, 23 * pulse, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Timed buff (rapid / triple) countdown arc
+    if (t.activeBuff) {
+      const maxDur =
+        t.activeBuff === 'rapid' ? WEAPONS.rapid.duration : WEAPONS.triple.duration;
+      const frac = Math.max(0, t.buffRemaining / maxDur);
+      ctx.save();
+      ctx.strokeStyle = WEAPONS[t.activeBuff].color;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 20.5, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * frac);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    ctx.rotate(t.angle);
+
+    // Subtle ground shadow
+    ctx.fillStyle = 'rgba(20, 24, 34, 0.14)';
+    roundedRectPath(ctx, -14, -12, 30, 27, 5);
+    ctx.fill();
+
+    // Left & Right Treads (#23293f with subtle tread teeth)
+    ctx.fillStyle = '#23293f';
+    roundedRectPath(ctx, -14.5, -13.5, 29, 5.5, 2.2);
+    ctx.fill();
+    roundedRectPath(ctx, -14.5, 8.0, 29, 5.5, 2.2);
+    ctx.fill();
+
+    // Tread notch details
+    ctx.fillStyle = 'rgba(255,255,255,0.22)';
+    for (let tx = -11; tx <= 11; tx += 5.5) {
+      ctx.fillRect(tx, -12.6, 2.2, 3.6);
+      ctx.fillRect(tx, 9.0, 2.2, 3.6);
+    }
+
+    // Main Armored Body
+    ctx.fillStyle = t.color;
+    ctx.strokeStyle = '#23293f';
+    ctx.lineWidth = 2.2;
+    roundedRectPath(ctx, -12, -8.5, 24, 17, 3.5);
+    ctx.fill();
+    ctx.stroke();
+
+    // Barrel extending along +X to BARREL_LENGTH=25
+    ctx.fillStyle = t.color;
+    roundedRectPath(ctx, 2, -2.8, CONTEST_PROFILE.barrelLength - 2, 5.6, 2.0);
+    ctx.fill();
+    ctx.stroke();
+
+    // Turret Ring
+    ctx.fillStyle = t.color;
+    ctx.beginPath();
+    ctx.arc(-1, 0, 6.8, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+
+    // Laika distinctive crimson cyber-eye indicator on turret!
+    if (t.isBoss) {
+      ctx.fillStyle = '#ff2a2a';
+      ctx.beginPath();
+      ctx.arc(1.2, 0, 2.3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    ctx.restore();
+  }
+
+  private renderTankLabel(ctx: CanvasRenderingContext2D, t: Tank): void {
+    const hasBadge = t.heldWeapon !== null || t.activeBuff !== null;
+    const badgeY = t.y - 25;
+    const labelY = hasBadge ? t.y - 40 : t.y - 25;
+
+    if (t.heldWeapon) {
+      drawWeaponBadgeCanvas(ctx, t.heldWeapon, t.x, badgeY, 16, 0.96);
+    } else if (t.activeBuff) {
+      drawWeaponBadgeCanvas(ctx, t.activeBuff, t.x, badgeY, 16, 0.96);
+    }
+
+    ctx.save();
+    ctx.font = '700 12.5px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    // Crisp cream halo behind label matching video frames
+    ctx.lineWidth = 4;
+    ctx.strokeStyle = 'rgba(242, 241, 236, 0.92)';
+    ctx.lineJoin = 'round';
+    ctx.strokeText(t.shortName, t.x, labelY);
+    ctx.fillStyle = '#1f232e';
+    ctx.fillText(t.shortName, t.x, labelY);
+    ctx.restore();
+  }
+
+  private renderDebugOverlay(ctx: CanvasRenderingContext2D, sim: TankSimulation): void {
+    const debugMap = sim.getDebugMap();
+    for (const t of sim.getTanks()) {
+      if (!t.alive) continue;
+      const dbg = debugMap.get(t.id);
+      if (!dbg) continue;
+
+      const accent = t.isBoss ? '#e03131' : t.color === '#ffffff' ? '#495057' : t.color;
+      ctx.save();
+
+      // BFS stalk path
+      if (dbg.pathPoints && dbg.pathPoints.length > 1) {
+        ctx.strokeStyle = `${accent}66`;
+        ctx.lineWidth = 2;
+        ctx.setLineDash([5, 5]);
+        ctx.beginPath();
+        ctx.moveTo(t.x, t.y);
+        for (const pt of dbg.pathPoints) ctx.lineTo(pt.x, pt.y);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Aim / bank-shot ray
+      if (dbg.aimRays) {
+        ctx.strokeStyle = `${accent}cc`;
+        ctx.lineWidth = 1.8;
+        ctx.setLineDash([4, 3]);
+        for (const ray of dbg.aimRays) {
+          if (ray.length < 2) continue;
+          ctx.beginPath();
+          ctx.moveTo(ray[0].x, ray[0].y);
+          for (let i = 1; i < ray.length; i++) ctx.lineTo(ray[i].x, ray[i].y);
+          ctx.stroke();
+        }
+        ctx.setLineDash([]);
+      }
+
+      // Evade vector
+      if (dbg.evadeVector) {
+        ctx.strokeStyle = '#0ca678';
+        ctx.lineWidth = 2.6;
+        ctx.beginPath();
+        ctx.moveTo(dbg.evadeVector.from.x, dbg.evadeVector.from.y);
+        ctx.lineTo(dbg.evadeVector.to.x, dbg.evadeVector.to.y);
+        ctx.stroke();
+      }
+
+      // Target lock crosshair
+      if (dbg.targetPoint) {
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(dbg.targetPoint.x, dbg.targetPoint.y, 7, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // Mode tag below tank
+      if (dbg.mode) {
+        ctx.font = '700 9.5px ui-monospace, monospace';
+        ctx.textAlign = 'center';
+        ctx.fillStyle = accent;
+        ctx.fillText(dbg.mode, t.x, t.y + 24);
+      }
+
+      ctx.restore();
+    }
+  }
+}

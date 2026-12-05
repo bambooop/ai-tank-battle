@@ -1,0 +1,20 @@
+{
+  "name": "ai-tank-battle",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "node scripts/run-tool.mjs vite --host 127.0.0.1 --port 5173",
+    "build": "node scripts/run-tool.mjs tsc --noEmit && node scripts/run-tool.mjs vite build",
+    "preview": "node scripts/run-tool.mjs vite preview --host 127.0.0.1 --port 5173",
+    "test": "node scripts/run-tool.mjs vitest run",
+    "duel": "node scripts/run-tool.mjs tsx scripts/cli-arena.ts duel",
+    "tournament": "node scripts/run-tool.mjs tsx scripts/cli-arena.ts tournament"
+  },
+  "devDependencies": {
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.7",
+    "vitest": "^2.1.8"
+  }
+}

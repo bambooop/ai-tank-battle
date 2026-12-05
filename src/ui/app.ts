@@ -1,0 +1,1064 @@
+import { TankSimulation } from '../engine/simulation.ts';
+import { ALL_WEAPON_TYPES, CONTEST_PROFILE, WEAPONS } from '../engine/rules.ts';
+import type { ContestantMatchStats } from '../engine/types.ts';
+import { AbstractPlayer } from '../sdk/abstract-player.ts';
+import { LaikaBot } from '../bots/laika.ts';
+import {
+  createInitialHumanInput,
+  HumanPlayer,
+  type HumanInputState,
+} from '../bots/human-player.ts';
+import {
+  createLaikaClone,
+  FOUR_CONTESTANTS,
+  LAIKA_ENTRY,
+} from '../bots/registry.ts';
+import { ArenaCanvasRenderer } from '../render/canvas-renderer.ts';
+import { laikaSvg, tankSvg, weaponIconSvg } from '../render/icons.ts';
+import { SoundEngine } from '../audio/sfx.ts';
+
+type Screen =
+  | 'lobby'
+  | 'items_guide'
+  | 'lineup'
+  | 'arena'
+  | 'duel_result'
+  | 'gauntlet_summary'
+  | 'final_stats';
+
+type MatchMode =
+  | 'human_vs_laika'
+  | 'stage1_gauntlet'
+  | 'stage2_royale'
+  | 'human_royale'
+  | 'laika_mirror';
+
+interface DuelRecord {
+  challengerName: string;
+  challengerShort: string;
+  challengerColor: string;
+  challengerIsHuman?: boolean;
+  challengerWon: boolean;
+  laikaWon: boolean;
+  isDraw: boolean;
+  shots: number;
+  duration: number;
+}
+
+export class TankBattleApp {
+  private root: HTMLElement;
+  private screen: Screen = 'lobby';
+  private mode: MatchMode = 'stage2_royale';
+
+  // Settings
+  private speedMultiplier = 1;
+  private paused = false;
+  private showDebug = false;
+  private showTouchControls = false;
+  private baseSeed = Math.floor(Date.now() % 1000000);
+
+  // Audio & Input
+  private sfx = new SoundEngine();
+  private humanInput: HumanInputState = createInitialHumanInput();
+  private activeHumanPlayer: HumanPlayer | null = null;
+
+  // Match State
+  private players: AbstractPlayer[] = [];
+  private statsMap: Map<string, ContestantMatchStats> = new Map();
+  private currentRound = 1;
+  private totalRounds = 10;
+  private gauntletIndex = 0;
+  private duelRecords: DuelRecord[] = [];
+  private lastDuelRecord: DuelRecord | null = null;
+
+  // Live Simulation & RAF Loop
+  private sim: TankSimulation | null = null;
+  private renderer: ArenaCanvasRenderer | null = null;
+  private rafId: number | null = null;
+  private lastFrameMs = 0;
+  private accumulator = 0;
+  private bannerText: string | null = null;
+  private bannerTimer: number | null = null;
+  private hudTickCounter = 0;
+
+  constructor(root: HTMLElement) {
+    this.root = root;
+    this.showTouchControls =
+      typeof window !== 'undefined' &&
+      ('ontouchstart' in window || navigator.maxTouchPoints > 0);
+    this.bindGlobalKeyboard();
+    this.renderScreen();
+  }
+
+  private bindGlobalKeyboard(): void {
+    const unlock = () => this.sfx.unlock();
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('keydown', (e) => {
+      unlock();
+      if (this.screen !== 'arena') return;
+      const code = e.code;
+      if (code === 'KeyW' || code === 'ArrowUp') {
+        this.humanInput.up = true;
+        e.preventDefault();
+      } else if (code === 'KeyS' || code === 'ArrowDown') {
+        this.humanInput.down = true;
+        e.preventDefault();
+      } else if (code === 'KeyA' || code === 'ArrowLeft') {
+        this.humanInput.left = true;
+        e.preventDefault();
+      } else if (code === 'KeyD' || code === 'ArrowRight') {
+        this.humanInput.right = true;
+        e.preventDefault();
+      } else if (code === 'Space' || code === 'KeyJ' || code === 'Enter') {
+        this.humanInput.fire = true;
+        this.activeHumanPlayer?.queueFire();
+        e.preventDefault();
+      } else if (code === 'KeyP') {
+        this.togglePause();
+      }
+    });
+
+    window.addEventListener('keyup', (e) => {
+      const code = e.code;
+      if (code === 'KeyW' || code === 'ArrowUp') this.humanInput.up = false;
+      else if (code === 'KeyS' || code === 'ArrowDown') this.humanInput.down = false;
+      else if (code === 'KeyA' || code === 'ArrowLeft') this.humanInput.left = false;
+      else if (code === 'KeyD' || code === 'ArrowRight') this.humanInput.right = false;
+      else if (code === 'Space' || code === 'KeyJ' || code === 'Enter') this.humanInput.fire = false;
+    });
+  }
+
+  private stopLoop(): void {
+    if (this.rafId !== null) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    if (this.bannerTimer !== null) {
+      window.clearTimeout(this.bannerTimer);
+      this.bannerTimer = null;
+    }
+  }
+
+  private startMode(mode: MatchMode): void {
+    this.sfx.unlock();
+    this.stopLoop();
+    this.mode = mode;
+    this.paused = false;
+    this.baseSeed = (this.baseSeed + 7919) % 999999;
+    this.duelRecords = [];
+    this.lastDuelRecord = null;
+    this.gauntletIndex = 0;
+
+    if (mode === 'human_vs_laika') {
+      this.totalRounds = 3;
+      this.currentRound = 1;
+      const human = new HumanPlayer(this.humanInput);
+      this.activeHumanPlayer = human;
+      this.setupRoster([human, new LaikaBot()]);
+      this.launchRound();
+      return;
+    }
+
+    if (mode === 'stage1_gauntlet') {
+      this.totalRounds = 1;
+      this.currentRound = 1;
+      this.activeHumanPlayer = null;
+      this.startGauntletDuel(0);
+      return;
+    }
+
+    if (mode === 'stage2_royale') {
+      this.totalRounds = 10;
+      this.currentRound = 1;
+      this.activeHumanPlayer = null;
+      this.setupRoster(FOUR_CONTESTANTS.map((c) => c.create()));
+      this.screen = 'lineup';
+      this.renderScreen();
+      return;
+    }
+
+    if (mode === 'human_royale') {
+      this.totalRounds = 5;
+      this.currentRound = 1;
+      const human = new HumanPlayer(this.humanInput);
+      this.activeHumanPlayer = human;
+      this.setupRoster([
+        human,
+        new LaikaBot(),
+        FOUR_CONTESTANTS[0].create(),
+        FOUR_CONTESTANTS[2].create(),
+      ]);
+      this.screen = 'lineup';
+      this.renderScreen();
+      return;
+    }
+
+    if (mode === 'laika_mirror') {
+      this.totalRounds = 5;
+      this.currentRound = 1;
+      this.activeHumanPlayer = null;
+      this.setupRoster([
+        createLaikaClone('laika_orange', 'Laika · 烈焰', '#e87d2e'),
+        createLaikaClone('laika_white', 'Laika · 苍白', '#ffffff'),
+        createLaikaClone('laika_purple', 'Laika · 幽紫', '#8f44d8'),
+        createLaikaClone('laika_blue', 'Laika · 霜蓝', '#3485e6'),
+      ]);
+      this.screen = 'lineup';
+      this.renderScreen();
+    }
+  }
+
+  private startGauntletDuel(index: number): void {
+    this.gauntletIndex = index;
+    this.currentRound = 1;
+    this.totalRounds = 1;
+    const challenger = FOUR_CONTESTANTS[index].create();
+    this.setupRoster([challenger, new LaikaBot()]);
+    this.launchRound();
+  }
+
+  private setupRoster(players: AbstractPlayer[]): void {
+    this.players = players;
+    this.statsMap.clear();
+    for (const p of players) {
+      this.statsMap.set(p.meta.id, {
+        id: p.meta.id,
+        name: p.meta.name,
+        shortName: p.meta.shortName,
+        color: p.meta.color,
+        isBoss: p.meta.isBoss,
+        isHuman: p.meta.isHuman,
+        score: 0,
+        kills: 0,
+        deaths: 0,
+        shots: 0,
+        totalTimeSec: 0,
+      });
+    }
+  }
+
+  private launchRound(): void {
+    this.stopLoop();
+    this.bannerText = null;
+    this.accumulator = 0;
+    this.hudTickCounter = 0;
+
+    this.sim = new TankSimulation({
+      seed: this.baseSeed + this.gauntletIndex * 97 + this.currentRound * 131,
+      roundIndex: this.currentRound - 1,
+      players: this.players,
+    });
+
+    this.screen = 'arena';
+    this.renderScreen();
+
+    const canvas = this.root.querySelector<HTMLCanvasElement>('#arenaCanvas');
+    if (canvas) {
+      this.renderer = new ArenaCanvasRenderer(canvas);
+      this.renderer.showDebug = this.showDebug;
+      this.renderer.render(this.sim);
+    }
+
+    this.lastFrameMs = performance.now();
+    this.rafId = requestAnimationFrame((ts) => this.loop(ts));
+  }
+
+  private loop(nowMs: number): void {
+    if (this.screen !== 'arena' || !this.sim || !this.renderer) return;
+
+    const rawDt = Math.min(0.05, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+
+    if (!this.paused && !this.sim.getOutcome().finished) {
+      const effectiveSpeed = this.activeHumanPlayer ? 1 : this.speedMultiplier;
+      this.accumulator += rawDt * effectiveSpeed;
+      const stepDt = CONTEST_PROFILE.dt;
+      let steps = 0;
+      const maxSteps = Math.max(8, Math.ceil(effectiveSpeed * 8));
+
+      while (this.accumulator >= stepDt && steps < maxSteps) {
+        const events = this.sim.step();
+        this.renderer.ingestEvents(events);
+        this.renderer.updateParticles(stepDt);
+        this.sfx.playEvents(events);
+        this.accumulator -= stepDt;
+        steps++;
+
+        if (this.sim.getOutcome().finished) {
+          this.handleRoundFinished();
+          break;
+        }
+      }
+    } else {
+      this.renderer.updateParticles(rawDt);
+    }
+
+    this.renderer.showDebug = this.showDebug;
+    this.renderer.render(this.sim);
+
+    this.hudTickCounter++;
+    if (this.hudTickCounter % 3 === 0) {
+      this.updateLiveHud();
+    }
+
+    this.rafId = requestAnimationFrame((ts) => this.loop(ts));
+  }
+
+  private handleRoundFinished(): void {
+    if (!this.sim) return;
+    const outcome = this.sim.getOutcome();
+
+    // Accumulate round statistics
+    for (const t of this.sim.getTanks()) {
+      const st = this.statsMap.get(t.id);
+      if (!st) continue;
+      st.kills += t.kills;
+      st.deaths += t.deaths;
+      st.shots += t.shots;
+      st.totalTimeSec += outcome.duration;
+      if (outcome.winnerId === t.id) {
+        st.score += 1;
+      }
+    }
+
+    const winnerTank = outcome.winnerId
+      ? this.sim.getTanks().find((t) => t.id === outcome.winnerId)
+      : null;
+
+    this.bannerText = winnerTank ? `${winnerTank.shortName} 夺冠` : '平局';
+    this.updateLiveHud();
+    const bannerEl = this.root.querySelector<HTMLElement>('#roundBanner');
+    if (bannerEl) {
+      bannerEl.textContent = this.bannerText;
+      bannerEl.style.display = 'block';
+    }
+
+    // Schedule transition to next round or summary screen
+    const delayMs = this.mode === 'stage1_gauntlet' ? 1650 : 2100;
+    this.bannerTimer = window.setTimeout(() => {
+      if (this.mode === 'stage1_gauntlet') {
+        const challenger = this.players[0];
+        const cTank = this.sim?.getTanks().find((t) => t.id === challenger.meta.id);
+        const rec: DuelRecord = {
+          challengerName: challenger.meta.name,
+          challengerShort: challenger.meta.shortName,
+          challengerColor: challenger.meta.color,
+          challengerIsHuman: challenger.meta.isHuman,
+          challengerWon: outcome.winnerId === challenger.meta.id,
+          laikaWon: outcome.winnerId === 'laika',
+          isDraw: outcome.isDraw,
+          shots: cTank?.shots ?? 0,
+          duration: outcome.duration,
+        };
+        this.duelRecords.push(rec);
+        this.lastDuelRecord = rec;
+        this.stopLoop();
+        this.screen = 'duel_result';
+        this.renderScreen();
+        return;
+      }
+
+      if (this.currentRound < this.totalRounds) {
+        this.currentRound++;
+        this.launchRound();
+      } else {
+        this.stopLoop();
+        this.screen = 'final_stats';
+        this.renderScreen();
+      }
+    }, delayMs);
+  }
+
+  private togglePause(): void {
+    this.paused = !this.paused;
+    const btn = this.root.querySelector<HTMLButtonElement>('#btnPause');
+    if (btn) btn.textContent = this.paused ? '▶ 继续' : '⏸ 暂停';
+  }
+
+  private cycleSpeed(): void {
+    const speeds = [0.5, 1, 2, 4];
+    const idx = speeds.indexOf(this.speedMultiplier);
+    this.speedMultiplier = speeds[(idx + 1) % speeds.length];
+    const btn = this.root.querySelector<HTMLButtonElement>('#btnSpeed');
+    if (btn) btn.textContent = `⏩ ${this.speedMultiplier}x`;
+  }
+
+  private updateLiveHud(): void {
+    if (!this.sim) return;
+    const tanks = this.sim.getTanks();
+    const clockEl = this.root.querySelector<HTMLElement>('#roundClock');
+    if (clockEl) {
+      const s = Math.floor(this.sim.time);
+      const mm = String(Math.floor(s / 60)).padStart(2, '0');
+      const ss = String(s % 60).padStart(2, '0');
+      clockEl.textContent = `${mm}:${ss}`;
+    }
+
+    // Find current leading score (> 0) for video-exact red highlight
+    let maxScore = 0;
+    for (const st of this.statsMap.values()) {
+      if (st.score > maxScore) maxScore = st.score;
+    }
+
+    for (const t of tanks) {
+      const st = this.statsMap.get(t.id);
+      const totalKills = (st?.kills ?? 0) + (this.sim.getOutcome().finished ? 0 : t.kills);
+      const score = st?.score ?? 0;
+
+      // Right sidebar kills
+      const killRow = this.root.querySelector<HTMLElement>(`[data-kill-id="${t.id}"]`);
+      if (killRow) {
+        killRow.classList.toggle('dead', !t.alive);
+        const cnt = killRow.querySelector<HTMLElement>('.kill-count');
+        if (cnt) cnt.textContent = String(totalKills);
+      }
+
+      // Bottom HUD slot
+      const slot = this.root.querySelector<HTMLElement>(`[data-hud-id="${t.id}"]`);
+      if (slot) {
+        slot.classList.toggle('dead', !t.alive);
+        const scoreEl = slot.querySelector<HTMLElement>('.hud-score');
+        if (scoreEl) {
+          scoreEl.textContent = String(score);
+          scoreEl.classList.toggle('leader', maxScore > 0 && score === maxScore);
+        }
+
+        const segs = slot.querySelectorAll<HTMLElement>('.ammo-seg');
+        const filledCount = this.sim.unlimitedAmmo ? CONTEST_PROFILE.maxAmmo : t.ammo;
+        segs.forEach((seg, idx) => {
+          // Bars fill from bottom (idx 9) to top (idx 0) matching video!
+          const fromBottom = CONTEST_PROFILE.maxAmmo - 1 - idx;
+          const isFilled = fromBottom < filledCount;
+          seg.classList.toggle('filled', isFilled && !this.sim!.unlimitedAmmo);
+          seg.classList.toggle('unlimited', this.sim!.unlimitedAmmo);
+        });
+      }
+    }
+  }
+
+  private renderScreen(): void {
+    switch (this.screen) {
+      case 'lobby':
+        this.renderLobby();
+        break;
+      case 'items_guide':
+        this.renderItemsGuide();
+        break;
+      case 'lineup':
+        this.renderLineup();
+        break;
+      case 'arena':
+        this.renderArena();
+        break;
+      case 'duel_result':
+        this.renderDuelResult();
+        break;
+      case 'gauntlet_summary':
+        this.renderGauntletSummary();
+        break;
+      case 'final_stats':
+        this.renderFinalStats();
+        break;
+    }
+  }
+
+  private renderLobby(): void {
+    this.root.innerHTML = `
+      <div class="editorial-screen">
+        <div class="top-bar-accent"></div>
+        <div class="editorial-kicker">ACT 01 · 1:1 复刻版</div>
+        <div class="editorial-header-row">
+          <div>
+            <h1 class="editorial-title">AI 坦克大乱斗</h1>
+            <p class="editorial-sub">
+              120Hz 固定步长迷宫弹道反弹竞技场 · 7 种道具 · 内置极简猎犬 Boss <strong>Laika</strong>（侧步躲弹 + 0~2 次反弹冷枪 + 切角追猎），并开放标准 <code>AbstractPlayer</code> SDK 供各家 AI 自主编写算法参战。
+            </p>
+          </div>
+          <div class="ghost-num">01</div>
+        </div>
+
+        <div class="mode-grid">
+          <button class="mode-card featured" data-mode="human_vs_laika">
+            <div class="mode-card-top">
+              <span class="mode-tag">亲自挑战 BOSS</span>
+              <span style="font-size:12px;color:#8a8e9c;">3 局</span>
+            </div>
+            <div class="mode-title">我 vs Laika 单挑</div>
+            <div class="mode-desc">
+              操控绿色「我」号坦克直面内置机械猎犬 Laika。键盘 WASD/方向键+空格，手机自动显示虚拟摇杆。
+            </div>
+            <div class="mode-icons">
+              ${tankSvg('#2ecc71', 36)}
+              <span style="font-weight:900;color:#8a8e9c;margin:0 4px;">VS</span>
+              ${laikaSvg(38)}
+            </div>
+          </button>
+
+          <button class="mode-card" data-mode="stage1_gauntlet">
+            <div class="mode-card-top">
+              <span class="mode-tag">第一关 · 闯关</span>
+              <span style="font-size:12px;color:#8a8e9c;">一局定输赢</span>
+            </div>
+            <div class="mode-title">四家轮流单挑 Laika</div>
+            <div class="mode-desc">
+              1:1 复刻视频第一关赛程：Claude、GPT、Gemini、DeepSeek 依次上阵迎战守关 Boss Laika，赛后生成「闯关成绩」。
+            </div>
+            <div class="mode-icons">
+              ${FOUR_CONTESTANTS.map((c) => tankSvg(c.meta.color, 30)).join('')}
+              <span style="font-weight:900;color:#8a8e9c;margin:0 3px;">→</span>
+              ${laikaSvg(34)}
+            </div>
+          </button>
+
+          <button class="mode-card" data-mode="stage2_royale">
+            <div class="mode-card-top">
+              <span class="mode-tag">第二关 · 混战</span>
+              <span style="font-size:12px;color:#8a8e9c;">共 10 局</span>
+            </div>
+            <div class="mode-title">四家 AI 同场 10 局大乱斗</div>
+            <div class="mode-desc">
+              1:1 复刻视频第二关：四家同场竞技，最后存活 +1 分，同归于尽判平局，结束后展示「全场数据」排名。
+            </div>
+            <div class="mode-icons">
+              ${FOUR_CONTESTANTS.map((c) => tankSvg(c.meta.color, 34)).join('')}
+            </div>
+          </button>
+
+          <button class="mode-card" data-mode="laika_mirror">
+            <div class="mode-card-top">
+              <span class="mode-tag">AI 风格鉴赏</span>
+              <span style="font-size:12px;color:#8a8e9c;">5 局</span>
+            </div>
+            <div class="mode-title">4× Laika 猎犬内战</div>
+            <div class="mode-desc">
+              四只内置 Laika 同场互飙反弹冷枪与极限侧步闪避，推荐开启「AI 调试射线」观赏极简几何算法的杀伤力。
+            </div>
+            <div class="mode-icons">
+              ${laikaSvg(34)}
+              ${tankSvg('#e87d2e', 30)}
+              ${tankSvg('#8f44d8', 30)}
+              ${tankSvg('#3485e6', 30)}
+            </div>
+          </button>
+
+          <button class="mode-card" data-mode="human_royale">
+            <div class="mode-card-top">
+              <span class="mode-tag">玩家混战</span>
+              <span style="font-size:12px;color:#8a8e9c;">5 局</span>
+            </div>
+            <div class="mode-title">我 + Laika + AI 四人混战</div>
+            <div class="mode-desc">
+              亲自加入 20×10 迷宫四人混战，与 Laika 及两家 AI 争夺七种道具，体验高强度反弹乱斗。
+            </div>
+            <div class="mode-icons">
+              ${tankSvg('#2ecc71', 32)}
+              ${laikaSvg(34)}
+              ${tankSvg('#e87d2e', 30)}
+              ${tankSvg('#8f44d8', 30)}
+            </div>
+          </button>
+        </div>
+
+        <div class="lobby-footer">
+          <div class="lobby-controls">
+            <button class="btn btn-outline" id="btnItemsGuide">07 七种道具图鉴</button>
+            <button class="toggle-chip ${this.showDebug ? 'active' : ''}" id="btnToggleDebug">
+              ${this.showDebug ? '✓' : '○'} AI 调试射线（观察反弹/躲弹）
+            </button>
+            <button class="toggle-chip ${this.showTouchControls ? 'active' : ''}" id="btnToggleTouch">
+              ${this.showTouchControls ? '✓' : '○'} 虚拟摇杆
+            </button>
+          </div>
+          <div class="sdk-hint">
+            CLI 评测：<code>npm run duel -- claude 20</code> · 规范见 <code>docs/BOT_PROMPT.md</code>
+          </div>
+        </div>
+
+        <div class="corner-bracket corner-bl"></div>
+        <div class="corner-bracket corner-br"></div>
+      </div>
+    `;
+
+    this.root.querySelectorAll<HTMLElement>('[data-mode]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const m = el.getAttribute('data-mode') as MatchMode;
+        this.startMode(m);
+      });
+    });
+
+    this.root.querySelector('#btnItemsGuide')?.addEventListener('click', () => {
+      this.screen = 'items_guide';
+      this.renderScreen();
+    });
+
+    this.root.querySelector('#btnToggleDebug')?.addEventListener('click', () => {
+      this.showDebug = !this.showDebug;
+      this.renderLobby();
+    });
+
+    this.root.querySelector('#btnToggleTouch')?.addEventListener('click', () => {
+      this.showTouchControls = !this.showTouchControls;
+      this.renderLobby();
+    });
+  }
+
+  private renderItemsGuide(): void {
+    this.root.innerHTML = `
+      <div class="editorial-screen">
+        <div class="top-bar-accent"></div>
+        <div class="editorial-kicker">开打之前</div>
+        <div class="editorial-header-row">
+          <div>
+            <h1 class="editorial-title">七种道具</h1>
+          </div>
+          <div class="ghost-num">07</div>
+        </div>
+
+        <div class="items-grid">
+          ${ALL_WEAPON_TYPES.map((w) => {
+            const info = WEAPONS[w];
+            return `
+              <div class="item-cell">
+                <div>${weaponIconSvg(w, 58)}</div>
+                <div class="item-meta">
+                  <h3>${info.name}</h3>
+                  <p>${info.desc}</p>
+                </div>
+              </div>
+            `;
+          }).join('')}
+          <div class="item-spawn-note">
+            第 8 秒出现第一个，之后每 12 到 16 秒一个，场上最多 2 个，16 秒不捡就消失。<br/><br/>
+            <strong>注意：</strong>激光、破片、地雷及普通跳弹均可能打到自己；70 秒后进入无限火力阶段。
+          </div>
+        </div>
+
+        <div style="margin-top:auto;padding-top:24px;">
+          <button class="btn" id="btnBackLobby">← 返回大厅</button>
+        </div>
+
+        <div class="corner-bracket corner-bl"></div>
+        <div class="corner-bracket corner-br"></div>
+      </div>
+    `;
+
+    this.root.querySelector('#btnBackLobby')?.addEventListener('click', () => {
+      this.screen = 'lobby';
+      this.renderScreen();
+    });
+  }
+
+  private renderLineup(): void {
+    const title =
+      this.mode === 'laika_mirror'
+        ? 'AI 坦克大乱斗 · Laika 猎犬内战'
+        : 'AI 坦克大乱斗 · 四人混战';
+    this.root.innerHTML = `
+      <div class="dark-screen">
+        <h1 class="dark-title">${title}</h1>
+        <p class="dark-sub">${this.totalRounds} 局 · 最后存活者得 1 分</p>
+
+        <div class="lineup-grid">
+          ${this.players
+            .map((p) => {
+              const icon = p.meta.isBoss ? laikaSvg(96) : tankSvg(p.meta.color, 96);
+              return `
+                <div class="lineup-card">
+                  <div class="lineup-icon-box">${icon}</div>
+                  <div class="lineup-accent" style="background:${p.meta.color === '#ffffff' ? '#ffffff' : p.meta.color};"></div>
+                  <div class="lineup-name">${p.meta.shortName}</div>
+                  <div class="lineup-tier">${p.meta.subtitle ?? ''}</div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+
+        <div style="display:flex;gap:12px;">
+          <button class="btn btn-red" id="btnStartNow">开始战斗</button>
+          <button class="btn btn-dark-outline" id="btnCancelLineup">返回大厅</button>
+        </div>
+      </div>
+    `;
+
+    this.root.querySelector('#btnStartNow')?.addEventListener('click', () => {
+      this.launchRound();
+    });
+    this.root.querySelector('#btnCancelLineup')?.addEventListener('click', () => {
+      this.screen = 'lobby';
+      this.renderScreen();
+    });
+  }
+
+  private renderArena(): void {
+    const stageSub =
+      this.mode === 'stage1_gauntlet' || this.mode === 'human_vs_laika'
+        ? '第一关 · 闯关'
+        : '第二关 · 混战';
+    const footerRule =
+      this.mode === 'stage1_gauntlet' ? '一局定输赢' : '最后存活 +1';
+
+    const showTouch = Boolean(this.activeHumanPlayer && this.showTouchControls);
+
+    this.root.innerHTML = `
+      <div class="arena-shell">
+        <aside class="side-left">
+          <div>
+            <div class="side-brand">AI 坦克<br/>大乱斗</div>
+            <div class="side-stage">${stageSub}</div>
+          </div>
+
+          <div class="side-round-box">
+            <div class="side-round-num">第${this.currentRound}局</div>
+            <div class="side-round-total">共 ${this.totalRounds} 局</div>
+            <div class="side-clock" id="roundClock">00:00</div>
+          </div>
+
+          <div class="side-controls">
+            <button class="side-btn" id="btnPause">${this.paused ? '▶ 继续' : '⏸ 暂停'}</button>
+            ${
+              this.activeHumanPlayer
+                ? ''
+                : `<button class="side-btn" id="btnSpeed">⏩ ${this.speedMultiplier}x</button>`
+            }
+            <button class="side-btn ${this.showDebug ? 'active' : ''}" id="btnDebug">🎯 射线</button>
+            <button class="side-btn" id="btnMute">${this.sfx.muted ? '🔇 静音' : '🔊 音效'}</button>
+            <button class="side-btn" id="btnRestartRound">↻ 重开本局</button>
+            <button class="side-btn" id="btnExitArena">← 大厅</button>
+          </div>
+
+          <div class="side-footer-rule">${footerRule}</div>
+        </aside>
+
+        <main class="arena-center">
+          <div class="canvas-stage">
+            <canvas id="arenaCanvas" class="arena-canvas"></canvas>
+            <div id="roundBanner" class="round-banner" style="display:none;"></div>
+            ${
+              this.activeHumanPlayer
+                ? `<div class="human-hint-pill">WASD / 方向键移动 · 空格开火</div>`
+                : ''
+            }
+            ${
+              showTouch
+                ? `
+              <div class="touch-layer">
+                <div class="joy-base" id="joyBase"><div class="joy-knob" id="joyKnob"></div></div>
+                <button class="fire-pad" id="touchFireBtn">开火</button>
+              </div>
+            `
+                : ''
+            }
+          </div>
+
+          <footer class="bottom-hud">
+            ${this.players
+              .map((p) => {
+                const icon = p.meta.isBoss ? laikaSvg(72) : tankSvg(p.meta.color, 72);
+                const ammoBars = Array.from({ length: CONTEST_PROFILE.maxAmmo }, () =>
+                  `<div class="ammo-seg filled"></div>`
+                ).join('');
+                return `
+                  <div class="hud-slot" data-hud-id="${p.meta.id}">
+                    <div class="hud-slot-top">
+                      <div class="hud-icon">${icon}</div>
+                      <div class="hud-score">0</div>
+                      <div class="ammo-bars">${ammoBars}</div>
+                    </div>
+                    <div class="hud-name">${p.meta.name}</div>
+                  </div>
+                `;
+              })
+              .join('')}
+          </footer>
+        </main>
+
+        <aside class="side-right">
+          <div class="kills-title">击杀</div>
+          ${this.players
+            .map((p) => {
+              const icon = p.meta.isBoss ? laikaSvg(30) : tankSvg(p.meta.color, 30);
+              return `
+                <div class="kill-item" data-kill-id="${p.meta.id}">
+                  <div class="kill-badge">${icon}</div>
+                  <div class="kill-count">0</div>
+                </div>
+              `;
+            })
+            .join('')}
+        </aside>
+      </div>
+    `;
+
+    this.root.querySelector('#btnPause')?.addEventListener('click', () => this.togglePause());
+    this.root.querySelector('#btnSpeed')?.addEventListener('click', () => this.cycleSpeed());
+    this.root.querySelector('#btnDebug')?.addEventListener('click', (e) => {
+      this.showDebug = !this.showDebug;
+      (e.currentTarget as HTMLElement).classList.toggle('active', this.showDebug);
+    });
+    this.root.querySelector('#btnMute')?.addEventListener('click', (e) => {
+      this.sfx.muted = !this.sfx.muted;
+      (e.currentTarget as HTMLElement).textContent = this.sfx.muted ? '🔇 静音' : '🔊 音效';
+    });
+    this.root.querySelector('#btnRestartRound')?.addEventListener('click', () => {
+      this.baseSeed = (this.baseSeed + 313) % 999999;
+      this.launchRound();
+    });
+    this.root.querySelector('#btnExitArena')?.addEventListener('click', () => {
+      this.stopLoop();
+      this.screen = 'lobby';
+      this.renderScreen();
+    });
+
+    if (showTouch) {
+      this.bindTouchControls();
+    }
+
+    this.updateLiveHud();
+  }
+
+  private bindTouchControls(): void {
+    const joyBase = this.root.querySelector<HTMLElement>('#joyBase');
+    const joyKnob = this.root.querySelector<HTMLElement>('#joyKnob');
+    const fireBtn = this.root.querySelector<HTMLElement>('#touchFireBtn');
+
+    if (joyBase && joyKnob) {
+      let activeId: number | null = null;
+      const updateStick = (clientX: number, clientY: number) => {
+        const rect = joyBase.getBoundingClientRect();
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const maxR = rect.width * 0.38;
+        let dx = clientX - cx;
+        let dy = clientY - cy;
+        const d = Math.hypot(dx, dy);
+        if (d > maxR) {
+          dx = (dx / d) * maxR;
+          dy = (dy / d) * maxR;
+        }
+        joyKnob.style.transform = `translate(calc(-50% + ${dx}px), calc(-50% + ${dy}px))`;
+        this.humanInput.joyActive = true;
+        this.humanInput.joyX = dx / maxR;
+        this.humanInput.joyY = dy / maxR;
+      };
+
+      const resetStick = () => {
+        activeId = null;
+        joyKnob.style.transform = 'translate(-50%, -50%)';
+        this.humanInput.joyActive = false;
+        this.humanInput.joyX = 0;
+        this.humanInput.joyY = 0;
+      };
+
+      joyBase.addEventListener('pointerdown', (e) => {
+        this.sfx.unlock();
+        activeId = e.pointerId;
+        joyBase.setPointerCapture(e.pointerId);
+        updateStick(e.clientX, e.clientY);
+      });
+      joyBase.addEventListener('pointermove', (e) => {
+        if (e.pointerId === activeId) updateStick(e.clientX, e.clientY);
+      });
+      joyBase.addEventListener('pointerup', (e) => {
+        if (e.pointerId === activeId) resetStick();
+      });
+      joyBase.addEventListener('pointercancel', resetStick);
+    }
+
+    if (fireBtn) {
+      fireBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.sfx.unlock();
+        this.humanInput.touchFire = true;
+        this.activeHumanPlayer?.queueFire();
+      });
+      const release = () => {
+        this.humanInput.touchFire = false;
+      };
+      fireBtn.addEventListener('pointerup', release);
+      fireBtn.addEventListener('pointercancel', release);
+      fireBtn.addEventListener('pointerleave', release);
+    }
+  }
+
+  private renderDuelResult(): void {
+    const rec = this.lastDuelRecord;
+    if (!rec) {
+      this.screen = 'lobby';
+      this.renderScreen();
+      return;
+    }
+
+    const leftScore = rec.challengerWon ? 1 : 0;
+    const rightScore = rec.laikaWon ? 1 : 0;
+    const hasMore = this.gauntletIndex + 1 < FOUR_CONTESTANTS.length;
+
+    this.root.innerHTML = `
+      <div class="editorial-screen">
+        <div class="duel-result-center">
+          <div class="duel-result-title">闯关结果</div>
+          <div class="duel-result-matchup">
+            <div class="duel-side">
+              ${tankSvg(rec.challengerColor, 150)}
+              <div class="duel-side-name">${rec.challengerShort}</div>
+            </div>
+            <div class="duel-score-big">${leftScore} : ${rightScore}</div>
+            <div class="duel-side">
+              ${laikaSvg(156)}
+              <div class="duel-side-name">Laika</div>
+            </div>
+          </div>
+
+          <div style="color:#6c707d;font-size:14px;">
+            开火 ${rec.shots} 次 · 用时 ${rec.duration.toFixed(1)} 秒
+          </div>
+
+          <div style="display:flex;gap:12px;">
+            <button class="btn" id="btnNextDuel">
+              ${hasMore ? `下一位挑战者 (${FOUR_CONTESTANTS[this.gauntletIndex + 1].meta.shortName}) →` : '查看闯关成绩 →'}
+            </button>
+            <button class="btn btn-outline" id="btnDuelHome">返回大厅</button>
+          </div>
+        </div>
+        <div class="corner-bracket corner-bl"></div>
+        <div class="corner-bracket corner-br"></div>
+      </div>
+    `;
+
+    this.root.querySelector('#btnNextDuel')?.addEventListener('click', () => {
+      if (hasMore) {
+        this.startGauntletDuel(this.gauntletIndex + 1);
+      } else {
+        this.screen = 'gauntlet_summary';
+        this.renderScreen();
+      }
+    });
+
+    this.root.querySelector('#btnDuelHome')?.addEventListener('click', () => {
+      this.screen = 'lobby';
+      this.renderScreen();
+    });
+  }
+
+  private renderGauntletSummary(): void {
+    this.root.innerHTML = `
+      <div class="dark-screen">
+        <h1 class="dark-title">闯关成绩</h1>
+        <p class="dark-sub">第一关 · 四家轮流单挑 Laika（一局定输赢）</p>
+
+        <div class="stats-wrap">
+          <div class="stats-header" style="grid-template-columns:2.4fr 1fr 0.9fr 1fr;">
+            <div>选手</div>
+            <div>比分</div>
+            <div>开火</div>
+            <div>用时</div>
+          </div>
+
+          ${this.duelRecords
+            .map((r) => {
+              const scoreText = `${r.challengerWon ? 1 : 0} : ${r.laikaWon ? 1 : 0}`;
+              const color = r.challengerWon ? '#df5b4e' : '#8f95a6';
+              return `
+                <div class="stats-row" style="grid-template-columns:2.4fr 1fr 0.9fr 1fr;">
+                  <div class="stats-row-bar" style="background:${r.challengerColor};"></div>
+                  <div class="stats-player-cell">
+                    <div class="stats-icon-badge">${tankSvg(r.challengerColor, 32)}</div>
+                    <span>${r.challengerName}</span>
+                  </div>
+                  <div style="color:${color};font-weight:900;font-size:22px;">${scoreText}</div>
+                  <div class="stats-muted">${r.shots}</div>
+                  <div class="stats-muted">${r.duration.toFixed(1)} 秒</div>
+                </div>
+              `;
+            })
+            .join('')}
+        </div>
+
+        <div style="display:flex;gap:12px;margin-top:26px;">
+          <button class="btn btn-red" id="btnGoStage2">进入第二关 · 四人混战 (10 局) →</button>
+          <button class="btn btn-dark-outline" id="btnSummaryHome">返回大厅</button>
+        </div>
+      </div>
+    `;
+
+    this.root.querySelector('#btnGoStage2')?.addEventListener('click', () => {
+      this.startMode('stage2_royale');
+    });
+    this.root.querySelector('#btnSummaryHome')?.addEventListener('click', () => {
+      this.screen = 'lobby';
+      this.renderScreen();
+    });
+  }
+
+  private renderFinalStats(): void {
+    const rows = Array.from(this.statsMap.values()).sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (b.kills !== a.kills) return b.kills - a.kills;
+      return a.deaths - b.deaths;
+    });
+
+    const formatDuration = (sec: number): string => {
+      const m = Math.floor(sec / 60);
+      const s = Math.round(sec % 60);
+      return m > 0 ? `${m} 分 ${s} 秒` : `${sec.toFixed(1)} 秒`;
+    };
+
+    this.root.innerHTML = `
+      <div class="dark-screen">
+        <h1 class="dark-title">全场数据</h1>
+
+        <div class="stats-wrap">
+          <div class="stats-header">
+            <div></div>
+            <div>得分</div>
+            <div>击杀</div>
+            <div>阵亡</div>
+            <div>开火</div>
+            <div class="hide-sm">击杀/开火</div>
+            <div class="hide-sm">对局用时</div>
+          </div>
+
+          ${rows
+            .map((r) => {
+              const rate = r.shots > 0 ? `${((r.kills / r.shots) * 100).toFixed(1)}%` : '0.0%';
+              const icon = r.isBoss ? laikaSvg(32) : tankSvg(r.color, 32);
+              return `
+                <div class="stats-row">
+                  <div class="stats-row-bar" style="background:${r.color};"></div>
+                  <div class="stats-player-cell">
+                    <div class="stats-icon-badge">${icon}</div>
+                    <span>${r.name}</span>
+                  </div>
+                  <div class="stats-score">${r.score}</div>
+                  <div>${r.kills}</div>
+                  <div>${r.deaths}</div>
+                  <div>${r.shots}</div>
+                  <div class="stats-muted hide-sm">${rate}</div>
+                  <div class="stats-muted hide-sm">${formatDuration(r.totalTimeSec)}</div>
+                </div>
+              `;
+            })
+            .join('')}
+
+          <div class="stats-footnote">开火 = 发射次数（含特殊武器），击杀不含自杀</div>
+        </div>
+
+        <div style="display:flex;gap:12px;margin-top:28px;">
+          <button class="btn btn-red" id="btnReplay">再来一轮（新迷宫）</button>
+          <button class="btn btn-dark-outline" id="btnFinalHome">返回大厅</button>
+        </div>
+      </div>
+    `;
+
+    this.root.querySelector('#btnReplay')?.addEventListener('click', () => {
+      this.startMode(this.mode);
+    });
+    this.root.querySelector('#btnFinalHome')?.addEventListener('click', () => {
+      this.screen = 'lobby';
+      this.renderScreen();
+    });
+  }
+}
+
+// Keep LAIKA_ENTRY referenced cleanly for future dynamic selectors
+void LAIKA_ENTRY;
