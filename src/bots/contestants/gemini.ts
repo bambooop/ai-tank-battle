@@ -43,7 +43,7 @@ export const GEMINI_META: ContestantMetadata = {
   id: 'gemini4neon',
   name: 'gemini4neon',
   shortName: 'gemini4neon',
-  subtitle: 'V8.6',
+  subtitle: 'V8.7',
   color: '#8f44d8',
 };
 
@@ -190,13 +190,13 @@ const HELD_RANK: Record<HeldWeaponType, number> = {
 };
 
 const DUEL_PICKUP_VALUE: Record<WeaponType, number> = {
-  laser: 1.15,
+  laser: 1.25,
   shield: 1.0,
   homing: 0.94,
   triple: 0.88,
   rapid: 0.85,
   frag: 0.72,
-  mine: 0.45,
+  mine: -1,
 };
 
 const ROYALE_PICKUP_VALUE: Record<WeaponType, number> = {
@@ -227,7 +227,7 @@ function pointToTankObbDist(px: number, py: number, pose: TankPose): number {
 }
 
 /**
- * Gemini 4 Neon XHigh (V8.6) — Exact Sub-Stepped OBB + 2-Stage Crisis Escape + Swarm Kiting Engine.
+ * Gemini 4 Neon XHigh (V8.7) — Exact Sub-Stepped OBB + 2-Stage Crisis Escape + Zero-Self-Kill Power-Up Engine.
  *
  *   1. Exact Sub-Stepped Local-Wall OBB Physics (<= 9px/sub-step, zero wall-tunneling hallucinations, ~0.88ms!)
  *   2. 17 Base Primitives + 32 Crisis-Only 2-Stage Escape Primitives (shifted-phase commitment; 0ms when safe)
@@ -235,6 +235,9 @@ function pointToTankObbDist(px: number, py: number, pose: TankPose): number {
  *   4. Multi-Tier Storm Bullet Oracle (5-bounce 2.2s standard; closing-velocity 44-bullet priority in >32 storms)
  *   5. Isolated Swarm Engine (enemies >= 5): 200-Cell Multi-Source Enemy BFS + Spatial Cluster Density +
  *      Danger-Weighted Dijkstra + Tangential Inner-Oval Kiting + Direct-vs-Graze Decoupled Rollouts
+ *   6. Zero-Self-Kill Power-Up Guard: exact post-step pose prediction (rotate->move->slide before tryFire),
+ *      un-truncated 6-bounce 3200px +-0.012rad Laser self-hit verification, non-ballistic weapon isolation
+ *      (never misfire homing/mine as bullets), forward corridor Homing launch, and full 6-bounce enemy Laser dodge
  */
 export class GeminiContestant extends AbstractPlayer {
   private lastShotTick = -999;
@@ -431,43 +434,61 @@ export class GeminiContestant extends AbstractPlayer {
     bestMove = this.resolveCrisisEscape(ctx, forecasts, enemyLines, goal, false, bestMove);
     this.lastManeuverId = bestMove.maneuverId;
 
-    // 5) Special instant weapons (Homing with 95px guard; tactical Mine at chokes & anti-chase)
+    // 5) Special non-ballistic held weapons (Homing & Mine) — NEVER let Steps 6-8 fire them as normal bullets!
     const canFire =
       self.fireCooldown <= 0 &&
       (self.heldWeapon !== null || self.ammo > 0 || ctx.unlimitedAmmo);
+    const hasNonBallisticHeld = self.heldWeapon === 'homing' || self.heldWeapon === 'mine';
 
     if (self.heldWeapon === 'homing' && canFire) {
-      const dir = { x: Math.cos(self.angle), y: Math.sin(self.angle) };
-      const clearDist = isSwarm ? 72 : 95;
-      if (!sweepWall(self, dir, clearDist, WEAPONS.homing.radius + 3, map).hit) {
-        this.lastShotTick = ctx.tick;
-        return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
-          mode: 'NEON_HOMING',
-          pathPoints: goal.pathPoints,
-        });
+      const postPose = this.predictPostStepPose(self, bestMove.throttle, bestMove.turn, map);
+      const dir = { x: Math.cos(postPose.angle), y: Math.sin(postPose.angle) };
+      const clearDist = isSwarm ? 82 : 102;
+      const wallClear = !sweepWall(postPose, dir, clearDist, WEAPONS.homing.radius + 4, map).hit;
+      if (wallClear) {
+        // Aim Homing strictly TOWARD the enemy (along direct LOS or BFS corridor) so it NEVER U-turns 180 deg into our own hull!
+        const eTarget = goal.nearestEnemy;
+        const dE = distance(postPose, eTarget);
+        const dirE = { x: (eTarget.x - postPose.x) / Math.max(1, dE), y: (eTarget.y - postPose.y) / Math.max(1, dE) };
+        const directLos = !sweepWall(postPose, dirE, dE, WEAPONS.homing.radius + 1, map).hit;
+        let homingAimPt: Point = eTarget;
+        if (!directLos) {
+          const hPath = bfsPath(cellAt(postPose, map), cellAt(eTarget, map), map);
+          if (hPath.length >= 2) {
+            const cNext = hPath[Math.min(2, hPath.length - 1)];
+            homingAimPt = cellCenter(cNext.col, cNext.row, map);
+          }
+        }
+        const aimErr = Math.abs(angleDiff(postPose.angle, bearing(postPose, homingAimPt)));
+        const safeLaunch = aimErr <= (directLos ? 0.55 : 0.65) && (directLos || dE >= 105);
+        if (safeLaunch) {
+          this.lastShotTick = ctx.tick;
+          return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
+            mode: 'NEON_HOMING',
+            pathPoints: goal.pathPoints,
+          });
+        }
       }
     }
 
-    const mineCadence = isSwarm ? 48 : 105;
+    const mineCadence = 44;
     if (self.heldWeapon === 'mine' && canFire && ctx.tick - this.lastMineTick > mineCadence) {
-      const nearestD = Math.min(...enemies.map((e) => distance(self, e)));
-      const tailBlocked = sweepWall(
-        self,
-        { x: -Math.cos(self.angle), y: -Math.sin(self.angle) },
-        28,
-        8,
-        map
-      ).hit;
-      const myCell = cellAt(self, map);
-      const isJunction = neighbors(myCell.col, myCell.row, map).length >= 3;
-      const nearPickup = ctx.pickups.some((p) => distance(self, p) < 42);
+      const postPose = this.predictPostStepPose(self, bestMove.throttle, bestMove.turn, map);
+      const backDir = { x: -Math.cos(postPose.angle), y: -Math.sin(postPose.angle) };
+      const tailBlocked = sweepWall(postPose, backDir, 30, 8, map).hit;
+      const minePos: Point = {
+        x: postPose.x + backDir.x * WEAPONS.mine.tailOffset,
+        y: postPose.y + backDir.y * WEAPONS.mine.tailOffset,
+      };
+      const myCell = cellAt(postPose, map);
+      const exitsHere = neighbors(myCell.col, myCell.row, map).length;
+      const leavesBlastZone = distance(bestMove.endPose, minePos) >= WEAPONS.mine.blastRadius + 20;
       const shouldDropMine =
         !tailBlocked &&
-        bestMove.throttle > (isSwarm ? 0.15 : 0.3) &&
+        exitsHere >= 2 &&
+        bestMove.throttle > 0.35 &&
         bestMove.lethalRisk === 0 &&
-        (isSwarm
-          ? nearestD < 290 || isJunction
-          : (nearestD < 220 && nearestD > 55) || (isJunction && nearestD < 360) || nearPickup);
+        leavesBlastZone;
 
       if (shouldDropMine) {
         this.lastMineTick = ctx.tick;
@@ -479,9 +500,9 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    // 6) Analytical mirror bank-shot solver (top 3 enemies pruned in dense FFA)
+    // 6) Analytical mirror bank-shot solver (skipped when holding non-ballistic Homing/Mine!)
     let shot: ShotCandidate | null = null;
-    if (canFire || self.fireCooldown <= 0.12) {
+    if (!hasNonBallisticHeld && (canFire || self.fireCooldown <= 0.12)) {
       if (ctx.tick - this.cachedShot.tick >= 1) {
         shot = this.findBestShot(ctx, bestMove.endPose);
         this.cachedShot = { tick: ctx.tick, shot };
@@ -506,49 +527,67 @@ export class GeminiContestant extends AbstractPlayer {
     // 7) Zero-Cost Instant Sweep-Trigger: check CURRENT barrel angle directly (never misses a free kill while dodging!)
     const rushing = ctx.tick < this.rushUntilTick || isUnstucking;
     if (
+      !hasNonBallisticHeld &&
       canFire &&
       ctx.tick - this.lastShotTick >= minShotGap &&
-      self.heldWeapon !== 'mine' &&
-      self.heldWeapon !== 'homing' &&
       self.heldWeapon !== 'frag'
     ) {
-      const sweepShot = this.checkCurrentBarrelShot(ctx);
-      if (sweepShot && this.isImmediateFireSafe(ctx, self.angle, sweepShot, bestMove.endPose, bestMove.throttle)) {
-        this.recordShot(ctx);
-        return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
-          mode:
-            sweepShot.kind === 'laser'
-              ? `NEON_SWEEP_LASER_B${sweepShot.bounces}`
-              : `NEON_SWEEP_B${sweepShot.bounces}`,
-          aimRays: [sweepShot.ray],
-          targetPoint: sweepShot.targetPoint,
-        });
+      if (self.heldWeapon === 'laser') {
+        const postPose = this.predictPostStepPose(self, bestMove.throttle, bestMove.turn, map);
+        const exactLaser = this.verifyExactLaserShot(ctx, postPose, true);
+        if (exactLaser) {
+          this.recordShot(ctx);
+          return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
+            mode: `NEON_SWEEP_LASER_B${exactLaser.bounces}`,
+            aimRays: [exactLaser.ray],
+            targetPoint: exactLaser.targetPoint,
+          });
+        }
+      } else {
+        const sweepShot = this.checkCurrentBarrelShot(ctx);
+        if (sweepShot && this.isImmediateFireSafe(ctx, self.angle, sweepShot, bestMove.endPose, bestMove.throttle)) {
+          this.recordShot(ctx);
+          return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
+            mode: `NEON_SWEEP_B${sweepShot.bounces}`,
+            aimRays: [sweepShot.ray],
+            targetPoint: sweepShot.targetPoint,
+          });
+        }
       }
     }
 
     // 7b) Opportunistic instant shot when already aligned with planned shot
-    if (shot && canFire && ctx.tick - this.lastShotTick >= minShotGap) {
-      const err = angleDiff(self.angle, shot.angle);
-      if (
-        Math.abs(err) <= shot.tol &&
-        this.isImmediateFireSafe(ctx, self.angle, shot, bestMove.endPose, bestMove.throttle)
-      ) {
-        this.recordShot(ctx);
-        return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
-          mode:
-            shot.kind === 'laser'
-              ? `NEON_LASER_B${shot.bounces}`
-              : shot.kind === 'frag'
-              ? 'NEON_FRAG_FIRE'
-              : `NEON_FIRE_B${shot.bounces}`,
-          aimRays: [shot.ray],
-          targetPoint: shot.targetPoint,
-        });
+    if (!hasNonBallisticHeld && shot && canFire && ctx.tick - this.lastShotTick >= minShotGap) {
+      if (shot.kind === 'laser') {
+        const postPose = this.predictPostStepPose(self, bestMove.throttle, bestMove.turn, map);
+        const exactLaser = this.verifyExactLaserShot(ctx, postPose, true);
+        if (exactLaser) {
+          this.recordShot(ctx);
+          return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
+            mode: `NEON_LASER_B${exactLaser.bounces}`,
+            aimRays: [exactLaser.ray],
+            targetPoint: exactLaser.targetPoint,
+          });
+        }
+      } else {
+        const err = angleDiff(self.angle, shot.angle);
+        if (
+          Math.abs(err) <= shot.tol &&
+          this.isImmediateFireSafe(ctx, self.angle, shot, bestMove.endPose, bestMove.throttle)
+        ) {
+          this.recordShot(ctx);
+          return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
+            mode: shot.kind === 'frag' ? 'NEON_FRAG_FIRE' : `NEON_FIRE_B${shot.bounces}`,
+            aimRays: [shot.ray],
+            targetPoint: shot.targetPoint,
+          });
+        }
       }
     }
 
     // 8) Strict Zero-Lethal-Risk Whip-Snipe!
     const allowAimThisShot =
+      !hasNonBallisticHeld &&
       shot !== null &&
       (!rushing || shot.kind === 'laser' || shot.bounces === 0 || (shot.bounces === 1 && shot.dist < 260));
 
@@ -612,11 +651,18 @@ export class GeminiContestant extends AbstractPlayer {
               Math.abs(err) <= 0.42));
 
         if (safeToAim && bestAim) {
-          const fireNow =
-            canFire &&
-            ctx.tick - this.lastShotTick >= minShotGap &&
-            Math.abs(err) <= shot.tol * 1.15 &&
-            this.isImmediateFireSafe(ctx, self.angle, shot, bestAim.endPose, bestAim.throttle);
+          let fireNow = false;
+          if (canFire && ctx.tick - this.lastShotTick >= minShotGap) {
+            if (shot.kind === 'laser') {
+              // Exact post-step pose hitscan verification (FULL 6-bounce 3200px self-safety + exact enemy hit!)
+              const postPose = this.predictPostStepPose(self, bestAim.throttle, snapTurn, map);
+              fireNow = this.verifyExactLaserShot(ctx, postPose, true) !== null;
+            } else {
+              fireNow =
+                Math.abs(err) <= shot.tol * 1.15 &&
+                this.isImmediateFireSafe(ctx, self.angle, shot, bestAim.endPose, bestAim.throttle);
+            }
+          }
           if (fireNow) this.recordShot(ctx);
 
           const commitTicks = fireNow || Math.abs(err) < 0.18 || isSwarm ? 1 : 2;
@@ -741,10 +787,17 @@ export class GeminiContestant extends AbstractPlayer {
       const isLaser = e.heldWeapon === 'laser';
       if (!isLaser && e.ammo <= 0 && !ctx.unlimitedAmmo && e.heldWeapon === null) continue;
       const origin = isLaser ? { x: e.x, y: e.y } : muzzlePosition(e);
-      const trace = traceBounces(origin, e.angle, isLaser ? 3 : 1, isLaser ? 920 : 390, SHELL_RADIUS, map);
+      const trace = traceBounces(
+        origin,
+        e.angle,
+        isLaser ? WEAPONS.laser.maxBounces : 1,
+        isLaser ? 2200 : 390,
+        isLaser ? WEAPONS.laser.radius : SHELL_RADIUS,
+        map
+      );
       const ready = e.fireCooldown <= 0.14 ? 1.0 : 0.45;
       out.push({
-        threatWeight: (isLaser ? 3.4 : e.activeBuff === 'triple' ? 1.6 : 1.15) * ready,
+        threatWeight: (isLaser ? 4.2 : e.activeBuff === 'triple' ? 1.6 : 1.15) * ready,
         segments: trace.segments.map((s) => ({
           x1: s.from.x,
           y1: s.from.y,
@@ -1835,7 +1888,7 @@ export class GeminiContestant extends AbstractPlayer {
     const denseFfa = enemies.length >= 5;
     const maxBounces = isLaser ? WEAPONS.laser.maxBounces : denseFfa ? 1 : 2;
     const maxRange = isLaser
-      ? 1900
+      ? 2600
       : isFrag
       ? WEAPONS.frag.speed * WEAPONS.frag.fuse
       : self.ammo <= 2 && !ctx.unlimitedAmmo
@@ -2037,6 +2090,8 @@ export class GeminiContestant extends AbstractPlayer {
       }
 
       if (selfHitBeforeEnemy || !hitEnemy || !hitPt) continue;
+      // For Laser, NEVER aim at an angle whose full 6-bounce 3200px beam could ever self-hit if enemy dodges!
+      if (isLaser && !this.isLaserTrajectorySelfSafe(self, ang, map)) continue;
       if (!isLaser && !ctx.unlimitedAmmo && self.ammo <= 2 && (hitBounces >= 2 || hitDist > 380)) continue;
 
       const turnCost = Math.abs(angleDiff(self.angle, ang));
@@ -2075,6 +2130,132 @@ export class GeminiContestant extends AbstractPlayer {
     }
 
     return best;
+  }
+
+  /**
+   * Predicts the EXACT pose after TankSimulation.step() Step 2 (rotate -> move -> wall slide)
+   * right before Step 4 tryFire() executes on the same tick!
+   */
+  private predictPostStepPose(
+    self: Tank,
+    throttle: number,
+    turn: number,
+    map: ReadonlyGameMap
+  ): TankPose {
+    const dt = CONTEST_PROFILE.dt;
+    const nextAngle = wrapAngle(self.angle + clamp(turn, -1, 1) * CONTEST_PROFILE.turn * dt);
+    const th = clamp(throttle, -1, 1);
+    const maxSpd = th >= 0 ? CONTEST_PROFILE.speed : CONTEST_PROFILE.reverseSpeed;
+    const moveDist = th * maxSpd * dt;
+    const wallMap = this.localRolloutMap ?? map;
+    const contact = tankWallContact(
+      {
+        x: self.x + Math.cos(nextAngle) * moveDist,
+        y: self.y + Math.sin(nextAngle) * moveDist,
+        angle: nextAngle,
+      },
+      wallMap
+    );
+    return { x: contact.x, y: contact.y, angle: nextAngle };
+  }
+
+  /**
+   * Full un-truncated 6-bounce, 3200px Laser self-safety check with ±0.012 rad angular margin.
+   * Guarantees that even if the target dodges or vanishes, the laser can NEVER bounce back and self-kill!
+   */
+  private isLaserTrajectorySelfSafe(pose: TankPose, fireAngle: number, map: ReadonlyGameMap): boolean {
+    const rad = WEAPONS.laser.radius;
+    const offsets = [0, -0.012, 0.012];
+    for (const off of offsets) {
+      const ang = wrapAngle(fireAngle + off);
+      const trace = traceBounces(
+        { x: pose.x, y: pose.y },
+        ang,
+        WEAPONS.laser.maxBounces,
+        WEAPONS.laser.maxRange,
+        rad,
+        map
+      );
+      for (const seg of trace.segments) {
+        if (seg.bounceIndex >= 1) {
+          if (sweepTank(seg.from, seg.dir, seg.dist, rad + 5.0, pose).hit) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  /**
+   * Exact hitscan Laser firing verification on the EXACT post-step firing pose.
+   * Enforces BOTH: (1) un-truncated 6-bounce 3200px self-safety, AND (2) confirmed enemy hit on postPose!
+   */
+  private verifyExactLaserShot(
+    ctx: BotContext,
+    postPose: TankPose,
+    requireHit: boolean
+  ): ShotCandidate | null {
+    const { enemies, map } = ctx;
+    const rad = WEAPONS.laser.radius;
+
+    // 1) Absolute un-truncated 6-bounce 3200px self-safety (including ±0.012 rad margin)
+    if (!this.isLaserTrajectorySelfSafe(postPose, postPose.angle, map)) {
+      return null;
+    }
+
+    // 2) Exact hitscan trace identical to TankSimulation.fireLaser()
+    const trace = traceBounces(
+      { x: postPose.x, y: postPose.y },
+      postPose.angle,
+      WEAPONS.laser.maxBounces,
+      WEAPONS.laser.maxRange,
+      rad,
+      map
+    );
+
+    let traveled = 0;
+    let hitEnemy: Tank | null = null;
+    let hitDist = 0;
+    let hitBounces = 0;
+    let hitPt: Point | null = null;
+
+    for (const seg of trace.segments) {
+      if (seg.bounceIndex >= 1) {
+        if (sweepTank(seg.from, seg.dir, seg.dist, rad + 5.0, postPose).hit) return null;
+      }
+      let bestD = seg.dist;
+      for (const e of enemies) {
+        // Enemy also steps 1 tick (dt=1/120s) before fireLaser executes
+        const predE: TankPose = {
+          x: e.x + e.vx * ctx.dt,
+          y: e.y + e.vy * ctx.dt,
+          angle: e.angle,
+        };
+        const h = sweepTank(seg.from, seg.dir, bestD, rad * 0.85, predE);
+        if (h.hit && h.dist < bestD) {
+          bestD = h.dist;
+          hitEnemy = e;
+          hitDist = traveled + h.dist;
+          hitBounces = seg.bounceIndex;
+          hitPt = h.point;
+        }
+      }
+      if (hitEnemy) break;
+      traveled += seg.dist;
+    }
+
+    if (requireHit && (!hitEnemy || !hitPt)) return null;
+    return {
+      angle: postPose.angle,
+      bounces: hitBounces,
+      dist: hitDist,
+      score: 2000,
+      tol: 0.02,
+      ray: trace.points,
+      targetPoint: hitPt ?? trace.points[trace.points.length - 1],
+      kind: 'laser',
+    };
   }
 
   private isImmediateFireSafe(
