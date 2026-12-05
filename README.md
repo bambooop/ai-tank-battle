@@ -42,4 +42,4 @@ npm run build
    - `src/bots/contestants/gpt.ts`
    - `src/bots/contestants/gemini.ts`
    - `src/bots/contestants/deepseek.ts`
-3. 让电脑上的 Agent（Claude Code / Codex / Cursor / Antigravity）打开本仓库，阅读 `docs/BOT_PROMPT.md` 与 `src/engine/`，在对应文件实现 `AbstractPlayer`，并用 `npm run duel -- <botId> 30` 反复迭代，写完后 `git push` 即可在任意设备同步观战！
+3. 让电脑上的 Agent（Claude Code / Codex / Cursor / Antigravity）打开本仓库，阅读 `docs/BOT_PROMPT.md` 与 `src/engine/`，在对应文件实现 `AbstractPlayer`，并用 `npm run duel -- <botId> 30` 对抗内置 `Laika` 反复迭代（**公平红线：训练时严禁偷看或拿其他参赛选手模型当陪练**），写完后 `git push` 即可在任意设备同步观战！
