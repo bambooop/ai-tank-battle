@@ -9,8 +9,9 @@ import {
   type HumanInputState,
 } from '../bots/human-player.ts';
 import {
+  buildFourTankRoster,
+  CONTESTANTS,
   createLaikaClone,
-  FOUR_CONTESTANTS,
   LAIKA_ENTRY,
 } from '../bots/registry.ts';
 import { ArenaCanvasRenderer } from '../render/canvas-renderer.ts';
@@ -171,7 +172,7 @@ export class TankBattleApp {
       this.totalRounds = 10;
       this.currentRound = 1;
       this.activeHumanPlayer = null;
-      this.setupRoster(FOUR_CONTESTANTS.map((c) => c.create()));
+      this.setupRoster(buildFourTankRoster());
       this.screen = 'lineup';
       this.renderScreen();
       return;
@@ -182,12 +183,12 @@ export class TankBattleApp {
       this.currentRound = 1;
       const human = new HumanPlayer(this.humanInput);
       this.activeHumanPlayer = human;
-      this.setupRoster([
-        human,
+      const aiPool: AbstractPlayer[] = [
+        ...CONTESTANTS.slice(0, 2).map((c) => c.create()),
         new LaikaBot(),
-        FOUR_CONTESTANTS[0].create(),
-        FOUR_CONTESTANTS[2].create(),
-      ]);
+        createLaikaClone('laika_orange', 'Laika · 烈焰', '#e87d2e'),
+      ];
+      this.setupRoster([human, ...aiPool.slice(0, 3)]);
       this.screen = 'lineup';
       this.renderScreen();
       return;
@@ -212,7 +213,7 @@ export class TankBattleApp {
     this.gauntletIndex = index;
     this.currentRound = 1;
     this.totalRounds = 1;
-    const challenger = FOUR_CONTESTANTS[index].create();
+    const challenger = CONTESTANTS[index].create();
     this.setupRoster([challenger, new LaikaBot()]);
     this.launchRound();
   }
@@ -499,14 +500,14 @@ export class TankBattleApp {
               <span class="mode-tag">第一关 · 闯关</span>
               <span style="font-size:12px;color:#8a8e9c;">一局定输赢</span>
             </div>
-            <div class="mode-title">四家轮流单挑 Laika</div>
+            <div class="mode-title">${CONTESTANTS.length === 1 ? `${CONTESTANTS[0].meta.shortName} 单挑 Laika` : 'AI 选手轮流单挑 Laika'}</div>
             <div class="mode-desc">
-              1:1 复刻视频第一关赛程：Claude、GPT、Gemini、DeepSeek 依次上阵迎战守关 Boss Laika，赛后生成「闯关成绩」。
+              1:1 复刻视频第一关赛程：已注册的实战 AI 选手（当前：${CONTESTANTS.map((c) => c.meta.shortName).join('、')}）迎战守关 Boss Laika，赛后生成「闯关成绩」。
             </div>
             <div class="mode-icons">
-              ${FOUR_CONTESTANTS.map((c) => tankSvg(c.meta.color, 30)).join('')}
-              <span style="font-weight:900;color:#8a8e9c;margin:0 3px;">→</span>
-              ${laikaSvg(34)}
+              ${CONTESTANTS.map((c) => tankSvg(c.meta.color, 34)).join('')}
+              <span style="font-weight:900;color:#8a8e9c;margin:0 4px;">VS</span>
+              ${laikaSvg(36)}
             </div>
           </button>
 
@@ -515,12 +516,12 @@ export class TankBattleApp {
               <span class="mode-tag">第二关 · 混战</span>
               <span style="font-size:12px;color:#8a8e9c;">共 10 局</span>
             </div>
-            <div class="mode-title">四家 AI 同场 10 局大乱斗</div>
+            <div class="mode-title">${CONTESTANTS.length === 1 ? `${CONTESTANTS[0].meta.shortName} vs 3× Laika 混战` : '四人 AI 10 局大乱斗'}</div>
             <div class="mode-desc">
-              1:1 复刻视频第二关：四家同场竞技，最后存活 +1 分，同归于尽判平局，结束后展示「全场数据」排名。
+              1:1 复刻视频第二关：四台实战坦克同场 10 局混战（缺额自动由 Laika 补位），最后存活 +1 分，结束后展示「全场数据」。
             </div>
             <div class="mode-icons">
-              ${FOUR_CONTESTANTS.map((c) => tankSvg(c.meta.color, 34)).join('')}
+              ${buildFourTankRoster().map((p) => (p.meta.isBoss ? laikaSvg(34) : tankSvg(p.meta.color, 32))).join('')}
             </div>
           </button>
 
@@ -546,15 +547,15 @@ export class TankBattleApp {
               <span class="mode-tag">玩家混战</span>
               <span style="font-size:12px;color:#8a8e9c;">5 局</span>
             </div>
-            <div class="mode-title">我 + Laika + AI 四人混战</div>
+            <div class="mode-title">我 + gemini4neon + 2× Laika 混战</div>
             <div class="mode-desc">
-              亲自加入 20×10 迷宫四人混战，与 Laika 及两家 AI 争夺七种道具，体验高强度反弹乱斗。
+              亲自加入 20×10 迷宫四人混战，与 gemini4neon 及两台 Laika 争夺七种道具，体验高强度反弹乱斗。
             </div>
             <div class="mode-icons">
               ${tankSvg('#2ecc71', 32)}
+              ${tankSvg('#8f44d8', 32)}
               ${laikaSvg(34)}
               ${tankSvg('#e87d2e', 30)}
-              ${tankSvg('#8f44d8', 30)}
             </div>
           </button>
         </div>
@@ -570,7 +571,7 @@ export class TankBattleApp {
             </button>
           </div>
           <div class="sdk-hint">
-            CLI 评测：<code>npm run duel -- claude 20</code> · 规范见 <code>docs/BOT_PROMPT.md</code>
+            CLI 评测：<code>npm run duel -- gemini4neon 20</code> · 规范见 <code>docs/BOT_PROMPT.md</code>
           </div>
         </div>
 
@@ -891,7 +892,7 @@ export class TankBattleApp {
 
     const leftScore = rec.challengerWon ? 1 : 0;
     const rightScore = rec.laikaWon ? 1 : 0;
-    const hasMore = this.gauntletIndex + 1 < FOUR_CONTESTANTS.length;
+    const hasMore = this.gauntletIndex + 1 < CONTESTANTS.length;
 
     this.root.innerHTML = `
       <div class="editorial-screen">
@@ -915,7 +916,7 @@ export class TankBattleApp {
 
           <div style="display:flex;gap:12px;">
             <button class="btn" id="btnNextDuel">
-              ${hasMore ? `下一位挑战者 (${FOUR_CONTESTANTS[this.gauntletIndex + 1].meta.shortName}) →` : '查看闯关成绩 →'}
+              ${hasMore ? `下一位挑战者 (${CONTESTANTS[this.gauntletIndex + 1].meta.shortName}) →` : '查看闯关成绩 →'}
             </button>
             <button class="btn btn-outline" id="btnDuelHome">返回大厅</button>
           </div>

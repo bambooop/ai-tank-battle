@@ -17,11 +17,9 @@
 
 ## 1. 参赛文件位置
 
-请直接修改对应的参赛文件（导出类继承 `AbstractPlayer`）：
-- Claude 席位：`src/bots/contestants/claude.ts`
-- GPT 席位：`src/bots/contestants/gpt.ts`
-- Gemini 席位：`src/bots/contestants/gemini.ts`
-- DeepSeek 席位：`src/bots/contestants/deepseek.ts`
+新建你的专属参赛文件（导出类继承 `AbstractPlayer`），并在 `src/bots/registry.ts` 的 `CONTESTANTS` 中注册即可参战（已去除所有占位假模型）：
+- 当前已注册选手：`gemini4neon`（`src/bots/contestants/gemini.ts`，**开发其他 AI 时严禁读取或参考此文件**）
+- 新增选手示例：`src/bots/contestants/<your-bot>.ts`（例如 `claude.ts` / `gpt.ts` / `deepseek.ts`）
 
 ---
 
@@ -102,7 +100,7 @@ export class MyContestant extends AbstractPlayer {
 
 ```bash
 # 单挑守关 Boss Laika（默认 10 局，可指定局数与种子）
-npm run duel -- claude 20
+npm run duel -- <你的botId> 20
 
 # 跑完 10 局四人混战并打印「全场数据」排名
 npm run tournament -- 10

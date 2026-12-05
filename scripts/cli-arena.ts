@@ -6,8 +6,9 @@ declare const process: {
 import { TankSimulation } from '../src/engine/simulation.ts';
 import { LaikaBot } from '../src/bots/laika.ts';
 import {
+  ALL_BOTS,
+  buildFourTankRoster,
   createLaikaClone,
-  FOUR_CONTESTANTS,
   getBotById,
 } from '../src/bots/registry.ts';
 import type { ContestantMatchStats, RoundEvent } from '../src/engine/types.ts';
@@ -19,13 +20,13 @@ function runHeadlessRound(sim: TankSimulation): void {
 }
 
 function cmdDuel(args: string[]): void {
-  const botId = args[0] ?? 'claude';
+  const botId = args[0] ?? 'gemini4neon';
   const rounds = Math.max(1, Number(args[1] ?? 10) || 10);
   const baseSeed = Number(args[2] ?? 202601) || 202601;
 
   const entry = getBotById(botId);
   if (!entry) {
-    console.error(`Unknown bot "${botId}". Available: claude, gpt, gemini, deepseek, laika`);
+    console.error(`Unknown bot "${botId}". Available: ${ALL_BOTS.map((b) => b.id).join(', ')}`);
     process.exit(1);
   }
 
@@ -100,7 +101,7 @@ function cmdTournament(args: string[]): void {
         createLaikaClone('laika_purple', 'Laika · 幽紫', '#8f44d8'),
         createLaikaClone('laika_blue', 'Laika · 霜蓝', '#3485e6'),
       ]
-    : FOUR_CONTESTANTS.map((c) => c.create());
+    : buildFourTankRoster();
 
   const stats = new Map<string, ContestantMatchStats>();
   for (const p of roster) {
@@ -163,14 +164,14 @@ function cmdSwarm(args: string[]): void {
   const isFfa = args.includes('--ffa');
   const friendlyFire = args.includes('--ff') || isFfa;
   const positional = args.filter((a) => !a.startsWith('--'));
-  const botId = positional[0] ?? 'gemini';
+  const botId = positional[0] ?? 'gemini4neon';
   const count = Math.max(2, Number(positional[1] ?? 20) || 20);
   const rounds = Math.max(1, Number(positional[2] ?? 10) || 10);
   const baseSeed = Number(positional[3] ?? 55500) || 55500;
 
   const entry = getBotById(botId);
   if (!entry) {
-    console.error(`Unknown bot "${botId}". Available: claude, gpt, gemini, deepseek, laika`);
+    console.error(`Unknown bot "${botId}". Available: ${ALL_BOTS.map((b) => b.id).join(', ')}`);
     process.exit(1);
   }
 
@@ -278,7 +279,7 @@ if (sub === 'duel') {
   cmdSwarm(rest);
 } else {
   console.log('Usage:');
-  console.log('  npm run duel -- <claude|gpt|gemini|deepseek|laika> [rounds=10] [seed]');
+  console.log(`  npm run duel -- <${ALL_BOTS.map((b) => b.id).join('|')}> [rounds=10] [seed]`);
   console.log('  npm run tournament -- [rounds=10] [seed] [--laika-mirror]');
   console.log('  npm run swarm -- <bot> [count=20] [rounds=10] [seed] [--ff|--ffa]');
 }

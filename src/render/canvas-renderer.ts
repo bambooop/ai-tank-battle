@@ -266,28 +266,19 @@ export class ArenaCanvasRenderer {
       drawWeaponBadgeCanvas(ctx, p.type, p.x, p.y, 26 * pulse, blink);
     }
 
-    // 3) Placed Mines (dark circular body with pulsing crimson-orange core matching video)
+    // 3) Placed Mines (1:1 video style: dark circular body with glowing orange-red ring & core)
     for (const m of sim.getMines()) {
       ctx.save();
       ctx.translate(m.x, m.y);
-      if (m.armed) {
-        ctx.strokeStyle = 'rgba(229, 57, 53, 0.18)';
-        ctx.lineWidth = 1.2;
-        ctx.setLineDash([4, 4]);
-        ctx.beginPath();
-        ctx.arc(0, 0, m.triggerRadius, 0, Math.PI * 2);
-        ctx.stroke();
-        ctx.setLineDash([]);
-      }
       ctx.fillStyle = '#283044';
       ctx.beginPath();
       ctx.arc(0, 0, 8.2, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#e8590c';
-      ctx.lineWidth = 1.8;
+      ctx.strokeStyle = m.armed ? '#e8590c' : 'rgba(232, 89, 12, 0.45)';
+      ctx.lineWidth = 2.0;
       ctx.stroke();
 
-      const glow = m.armed ? 0.65 + 0.35 * Math.sin(sim.time * 12 + m.id) : 0.35;
+      const glow = m.armed ? 0.7 + 0.3 * Math.sin(sim.time * 12 + m.id) : 0.3;
       ctx.fillStyle = `rgba(255, 59, 48, ${glow})`;
       ctx.beginPath();
       ctx.arc(0, 0, 3.6, 0, Math.PI * 2);
@@ -546,6 +537,18 @@ export class ArenaCanvasRenderer {
 
     if (t.heldWeapon) {
       drawWeaponBadgeCanvas(ctx, t.heldWeapon, t.x, badgeY, 16, 0.96);
+      if (t.heldCharges > 1) {
+        ctx.save();
+        ctx.font = '800 9px system-ui, -apple-system, sans-serif';
+        ctx.textAlign = 'left';
+        ctx.textBaseline = 'middle';
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = 'rgba(242, 241, 236, 0.95)';
+        ctx.strokeText(`×${t.heldCharges}`, t.x + 10, badgeY + 2);
+        ctx.fillStyle = '#283044';
+        ctx.fillText(`×${t.heldCharges}`, t.x + 10, badgeY + 2);
+        ctx.restore();
+      }
     } else if (t.activeBuff) {
       drawWeaponBadgeCanvas(ctx, t.activeBuff, t.x, badgeY, 16, 0.96);
     }

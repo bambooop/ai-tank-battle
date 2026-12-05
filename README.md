@@ -22,10 +22,13 @@ npm install
 npm run dev
 
 # 无头 CLI 单挑守关 Boss Laika（例如跑 20 局）
-npm run duel -- claude 20
+npm run duel -- gemini4neon 20
 
 # 无头 CLI 跑 10 局四人混战并打印「全场数据」
 npm run tournament -- 10
+
+# 极限 1v20 压力测试（无友伤纯集火 / --ff 真实流弹 / --ffa 内斗混战）
+npm run swarm -- gemini4neon 20 10 55500
 
 # 运行单元测试与 Laika 基准测试
 npm run test
@@ -37,9 +40,6 @@ npm run build
 ## 让 AI / Agent 自主写算法参战
 
 1. 查看完整参赛规范：[docs/BOT_PROMPT.md](docs/BOT_PROMPT.md)
-2. 四个预设参赛位文件：
-   - `src/bots/contestants/claude.ts`
-   - `src/bots/contestants/gpt.ts`
-   - `src/bots/contestants/gemini.ts`
-   - `src/bots/contestants/deepseek.ts`
-3. 让电脑上的 Agent（Claude Code / Codex / Cursor / Antigravity）打开本仓库，阅读 `docs/BOT_PROMPT.md` 与 `src/engine/`，在对应文件实现 `AbstractPlayer`，并用 `npm run duel -- <botId> 30` 对抗内置 `Laika` 反复迭代（**公平红线：训练时严禁偷看或拿其他参赛选手模型当陪练**），写完后 `git push` 即可在任意设备同步观战！
+2. 当前已注册的实战 AI 选手（已去除所有占位假模型）：
+   - `gemini4neon`：`src/bots/contestants/gemini.ts`
+3. 新增其他 AI 选手时，在 `src/bots/contestants/<your-bot>.ts` 实现 `AbstractPlayer` 并注册到 `src/bots/registry.ts`，用 `npm run duel -- <botId> 30` 对抗内置 `Laika` 反复迭代（**公平红线：训练时严禁偷看或拿其他参赛选手模型当陪练**），写完后 `git push` 即可在任意设备同步观战！

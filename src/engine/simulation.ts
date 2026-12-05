@@ -686,15 +686,9 @@ export class TankSimulation {
     );
 
     const beamPoints: Point[] = [];
-    // Visual beam starts from barrel tip if not blocked immediately
-    const firstSeg = trace.segments[0];
-    if (firstSeg && firstSeg.dist > MUZZLE_OFFSET) {
-      beamPoints.push(muzzlePosition(owner));
-    } else {
-      beamPoints.push(origin);
-    }
-
     let hitVictim: MutableTank | null = null;
+    let firstSegHitDist = Infinity;
+
     for (const seg of trace.segments) {
       let bestDist = seg.dist;
       let hitPoint = seg.to;
@@ -711,6 +705,11 @@ export class TankSimulation {
           hitPoint = h.point;
           segVictim = candidate;
         }
+      }
+
+      if (seg.bounceIndex === 0) {
+        firstSegHitDist = bestDist;
+        beamPoints.push(firstSegHitDist > MUZZLE_OFFSET ? muzzlePosition(owner) : origin);
       }
 
       beamPoints.push(hitPoint);

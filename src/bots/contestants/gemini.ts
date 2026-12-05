@@ -40,10 +40,10 @@ import type {
 } from '../../engine/types.ts';
 
 export const GEMINI_META: ContestantMetadata = {
-  id: 'gemini',
-  name: 'Gemini 4 Neon XHigh',
-  shortName: 'Gemini 4 Neon',
-  subtitle: 'XHigh',
+  id: 'gemini4neon',
+  name: 'gemini4neon',
+  shortName: 'gemini4neon',
+  subtitle: 'V8.6',
   color: '#8f44d8',
 };
 

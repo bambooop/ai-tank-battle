@@ -5,9 +5,9 @@ import { bfsPath, cellAt, cellCenter } from '../engine/queries.ts';
 import type { BotContext, ContestantMetadata, Decision } from '../engine/types.ts';
 
 /**
- * Minimal ~40-line starter contestant bot.
- * Used as the clean placeholder for AI contestant slots until external AIs write their own algorithms
- * into `src/bots/contestants/{claude,gpt,gemini,deepseek}.ts`.
+ * Minimal ~40-line starter bot used for Laika unit benchmarks and as an SDK example.
+ * New AI contestants should create a file in `src/bots/contestants/<your-bot>.ts`
+ * and register it in `src/bots/registry.ts`.
  */
 export class BaselineBot extends AbstractPlayer {
   constructor(meta: ContestantMetadata) {
