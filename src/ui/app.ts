@@ -33,6 +33,7 @@ type MatchMode =
   | 'human_vs_laika'
   | 'stage1_gauntlet'
   | 'stage2_royale'
+  | 'ai_duel'
   | 'ffa20_royale'
   | 'hunt20_swarm'
   | 'human_royale'
@@ -72,6 +73,8 @@ export class TankBattleApp {
   private activeTeams: Record<string, string> | undefined = undefined;
   private activeFriendlyFire = true;
   private activeTargetIds = new Set<string>();
+  private selectedSwarmIds: string[] = CONTESTANTS.map((c) => c.id);
+  private swarmModelsAllied = true;
   private statsMap: Map<string, ContestantMatchStats> = new Map();
   private currentRound = 1;
   private totalRounds = 10;
@@ -189,26 +192,23 @@ export class TankBattleApp {
       return;
     }
 
-    if (mode === 'ffa20_royale') {
-      this.totalRounds = 5;
+    if (mode === 'ai_duel') {
+      this.totalRounds = 10;
       this.currentRound = 1;
       this.activeHumanPlayer = null;
-      this.activeTargetIds = new Set(CONTESTANTS.map((c) => c.id));
-      this.setupRoster(buildTwentyTankFfaRoster());
+      const pair = CONTESTANTS.slice(0, 2).map((c) => c.create());
+      if (pair.length < 2) pair.push(new LaikaBot());
+      this.setupRoster(pair);
       this.screen = 'lineup';
       this.renderScreen();
       return;
     }
 
-    if (mode === 'hunt20_swarm') {
+    if (mode === 'ffa20_royale' || mode === 'hunt20_swarm') {
       this.totalRounds = 5;
       this.currentRound = 1;
       this.activeHumanPlayer = null;
-      const hunt = buildTwentyTankHuntRoster();
-      this.activeTeams = hunt.teams;
-      this.activeFriendlyFire = true;
-      this.activeTargetIds = new Set(hunt.targetIds);
-      this.setupRoster(hunt.players);
+      this.rebuildSwarmLineup();
       this.screen = 'lineup';
       this.renderScreen();
       return;
@@ -252,6 +252,23 @@ export class TankBattleApp {
     const challenger = CONTESTANTS[index].create();
     this.setupRoster([challenger, new LaikaBot()]);
     this.launchRound();
+  }
+
+  private rebuildSwarmLineup(): void {
+    const validIds = this.selectedSwarmIds.filter((id) => CONTESTANTS.some((c) => c.id === id));
+    if (validIds.length === 0 && CONTESTANTS.length > 0) {
+      validIds.push(CONTESTANTS[0].id);
+    }
+    this.selectedSwarmIds = validIds;
+    const ally = this.swarmModelsAllied && validIds.length >= 2;
+    const built =
+      this.mode === 'hunt20_swarm'
+        ? buildTwentyTankHuntRoster(validIds, ally)
+        : buildTwentyTankFfaRoster(validIds, ally);
+    this.activeTeams = built.teams;
+    this.activeFriendlyFire = true;
+    this.activeTargetIds = new Set(built.targetIds);
+    this.setupRoster(built.players);
   }
 
   private setupRoster(players: AbstractPlayer[]): void {
@@ -366,7 +383,22 @@ export class TankBattleApp {
       ? this.sim.getTanks().find((t) => t.id === outcome.winnerId)
       : null;
 
-    if (!winnerTank && outcome.winnerTeam === 'hunters') {
+    if (outcome.winnerTeam === 'models_ally') {
+      const aliveAllies = this.sim
+        .getTanks()
+        .filter((t) => t.alive && this.activeTeams?.[t.id] === 'models_ally');
+      for (const tid of this.activeTargetIds) {
+        if (tid !== outcome.winnerId) {
+          const st = this.statsMap.get(tid);
+          if (st) st.score += 1;
+        }
+      }
+      const names = aliveAllies.map((t) => t.shortName).join(' + ');
+      this.bannerText =
+        aliveAllies.length >= 2
+          ? `模型联军 获胜！（${names}）`
+          : `${winnerTank ? winnerTank.name : names || '模型联军'} 率联军突围！`;
+    } else if (!winnerTank && outcome.winnerTeam === 'hunters') {
       const aliveHunters = this.sim
         .getTanks()
         .filter((t) => t.alive && this.activeTeams?.[t.id] === 'hunters')
@@ -516,7 +548,7 @@ export class TankBattleApp {
           .slice(0, 4)
           .map(({ t, score, totalKills }) => {
             const icon = t.isBoss ? laikaSvg(24) : tankSvg(t.color, 24);
-            const isHero = this.activeTargetIds.has(t.id) || t.id === 'gemini4neon';
+            const isHero = this.activeTargetIds.has(t.id);
             return `
               <div class="swarm-leader-chip ${!t.alive ? 'dead' : ''} ${isHero ? 'hero' : ''}">
                 ${icon}
@@ -543,7 +575,7 @@ export class TankBattleApp {
         killListEl.innerHTML = top10
           .map(({ t, totalKills }) => {
             const icon = t.isBoss ? laikaSvg(18) : tankSvg(t.color, 18);
-            const isHero = this.activeTargetIds.has(t.id) || t.id === 'gemini4neon';
+            const isHero = this.activeTargetIds.has(t.id);
             return `
               <div class="kill-item ${!t.alive ? 'dead' : ''} ${isHero ? 'hero' : ''}">
                 <div class="kill-badge">${icon}</div>
@@ -681,6 +713,27 @@ export class TankBattleApp {
             </div>
           </button>
 
+          ${
+            CONTESTANTS.length >= 2
+              ? `
+          <button class="mode-card featured" data-mode="ai_duel">
+            <div class="mode-card-top">
+              <span class="mode-tag">巅峰单挑 · 1v1</span>
+              <span style="font-size:12px;color:#8a8e9c;">共 10 局</span>
+            </div>
+            <div class="mode-title">${CONTESTANTS[0].meta.shortName} vs ${CONTESTANTS[1].meta.shortName}</div>
+            <div class="mode-desc">
+              两大实战 AI 模型正面 1v1 单挑 10 局，零干扰纯硬核弹道与道具博弈！
+            </div>
+            <div class="mode-icons">
+              ${tankSvg(CONTESTANTS[0].meta.color, 34)}
+              <span style="font-weight:900;color:#d6453a;margin:0 4px;">VS</span>
+              ${tankSvg(CONTESTANTS[1].meta.color, 34)}
+            </div>
+          </button>`
+              : ''
+          }
+
           <button class="mode-card featured" data-mode="ffa20_royale">
             <div class="mode-card-top">
               <span class="mode-tag">极限吃鸡 · 不分敌我</span>
@@ -688,15 +741,13 @@ export class TankBattleApp {
             </div>
             <div class="mode-title">20人绝命大乱斗</div>
             <div class="mode-desc">
-              20 台坦克同场不分敌我自由混战（gemini4neon + 19 台各色 Laika 全员互打、无阵营），最后存活者吃鸡 +1 分，极致群战弹幕求生！
+              20 台坦克同场不分敌我自由混战（${CONTESTANTS.map((c) => c.meta.shortName).join('、')} + ${Math.max(0, 20 - CONTESTANTS.length)} 台各色 Laika 全员互打、无阵营），最后存活者吃鸡 +1 分！
             </div>
             <div class="mode-icons">
-              ${tankSvg('#8f44d8', 32)}
+              ${CONTESTANTS.slice(0, 3).map((c) => tankSvg(c.meta.color, 32)).join('')}
               ${tankSvg('#e87d2e', 28)}
               ${tankSvg('#3485e6', 28)}
-              ${tankSvg('#2ecc71', 28)}
-              ${tankSvg('#e03131', 28)}
-              <span class="mode-icons-extra">+15</span>
+              <span class="mode-icons-extra">+${Math.max(0, 20 - Math.min(3, CONTESTANTS.length) - 2)}</span>
             </div>
           </button>
 
@@ -741,15 +792,14 @@ export class TankBattleApp {
               <span class="mode-tag">玩家混战</span>
               <span style="font-size:12px;color:#8a8e9c;">5 局</span>
             </div>
-            <div class="mode-title">我 + gemini4neon + 2× Laika 混战</div>
+            <div class="mode-title">我 + ${CONTESTANTS.slice(0, 2).map((c) => c.meta.shortName).join(' + ')} 混战</div>
             <div class="mode-desc">
-              亲自加入 20×10 迷宫四人混战，与 gemini4neon 及两台 Laika 争夺七种道具，体验高强度反弹乱斗。
+              亲自加入 20×10 迷宫四人混战，与 ${CONTESTANTS.slice(0, 2).map((c) => c.meta.shortName).join('、')} 及 Laika 争夺七种道具，体验高强度反弹乱斗。
             </div>
             <div class="mode-icons">
               ${tankSvg('#2ecc71', 32)}
-              ${tankSvg('#8f44d8', 32)}
+              ${CONTESTANTS.slice(0, 2).map((c) => tankSvg(c.meta.color, 32)).join('')}
               ${laikaSvg(34)}
-              ${tankSvg('#e87d2e', 30)}
             </div>
           </button>
         </div>
@@ -844,25 +894,69 @@ export class TankBattleApp {
   }
 
   private renderLineup(): void {
-    const isSwarmMode = this.players.length > 6;
+    const isSwarmMode = this.mode === 'ffa20_royale' || this.mode === 'hunt20_swarm';
+    const isAlliedActive = isSwarmMode && this.swarmModelsAllied && this.selectedSwarmIds.length >= 2;
+    const fillerCount = Math.max(0, 20 - this.selectedSwarmIds.length);
     const title =
       this.mode === 'hunt20_swarm'
         ? 'AI 坦克大乱斗 · 20人猎杀围剿'
         : this.mode === 'ffa20_royale'
         ? 'AI 坦克大乱斗 · 20人绝命大乱斗'
+        : this.mode === 'ai_duel'
+        ? 'AI 坦克大乱斗 · 巅峰 1v1 单挑'
         : this.mode === 'laika_mirror'
         ? 'AI 坦克大乱斗 · Laika 猎犬内战'
         : 'AI 坦克大乱斗 · 四人混战';
     const sub =
       this.mode === 'hunt20_swarm'
-        ? `${this.totalRounds} 局 · 猎犬军团专攻模型 · 全场子弹互相伤害`
+        ? `${this.totalRounds} 局 · ${fillerCount} 台猎犬专攻所选模型 · ${isAlliedActive ? '所选模型已结盟组队' : '所选模型各自为战'} · 全场子弹互相伤害`
         : this.mode === 'ffa20_royale'
-        ? `${this.totalRounds} 局 · 20 台坦克不分敌我自由混战 · 最后存活者得 1 分`
+        ? `${this.totalRounds} 局 · ${this.selectedSwarmIds.length} 模型 + ${fillerCount} 台 Laika · ${isAlliedActive ? '所选模型结盟组队（真实流弹）' : '20 台坦克不分敌我混战'}`
         : `${this.totalRounds} 局 · 最后存活者得 1 分`;
+
+    const swarmPickerHtml = isSwarmMode
+      ? `
+        <div class="swarm-picker-bar">
+          <div class="swarm-picker-group">
+            <span class="swarm-picker-label">出战模型（可任选 1 个或多个）：</span>
+            <div class="swarm-picker-chips">
+              ${CONTESTANTS.map((c) => {
+                const active = this.selectedSwarmIds.includes(c.id);
+                return `
+                  <button class="swarm-pick-chip ${active ? 'active' : ''}" data-pick-bot="${c.id}">
+                    <span class="swarm-pick-dot" style="background:${c.meta.color};"></span>
+                    <span>${c.meta.shortName}</span>
+                    <span class="swarm-pick-mark">${active ? '✓' : '+'}</span>
+                  </button>
+                `;
+              }).join('')}
+            </div>
+          </div>
+          ${
+            this.selectedSwarmIds.length >= 2
+              ? `
+            <div class="swarm-picker-group">
+              <span class="swarm-picker-label">多模型关系：</span>
+              <div class="swarm-picker-chips">
+                <button class="swarm-ally-toggle ${this.swarmModelsAllied ? 'active' : ''}" data-ally-mode="ally">
+                  🤝 结盟组队（不互瞄）
+                </button>
+                <button class="swarm-ally-toggle ${!this.swarmModelsAllied ? 'active' : ''}" data-ally-mode="solo">
+                  ⚔️ 各自为战（互打）
+                </button>
+              </div>
+            </div>`
+              : `<div class="swarm-picker-hint">当前单核出战（1v${fillerCount}），多选 2 个及以上模型可切换「结盟组队 / 各自为战」</div>`
+          }
+        </div>
+      `
+      : '';
+
     this.root.innerHTML = `
       <div class="dark-screen">
         <h1 class="dark-title">${title}</h1>
         <p class="dark-sub">${sub}</p>
+        ${swarmPickerHtml}
 
         <div class="lineup-grid ${isSwarmMode ? 'swarm-lineup' : ''}">
           ${this.players
@@ -870,8 +964,10 @@ export class TankBattleApp {
               const sz = isSwarmMode ? 44 : 96;
               const icon = p.meta.isBoss ? laikaSvg(sz) : tankSvg(p.meta.color, sz);
               const isHero = isSwarmMode && this.activeTargetIds.has(p.meta.id);
+              const allyBadge = isHero && isAlliedActive ? '<span class="ally-badge">联军</span>' : '';
               return `
                 <div class="lineup-card ${isHero ? 'hero-card' : ''}">
+                  ${allyBadge}
                   <div class="lineup-icon-box">${icon}</div>
                   <div class="lineup-accent" style="background:${p.meta.color === '#ffffff' ? '#ffffff' : p.meta.color};"></div>
                   <div class="lineup-name">${p.meta.name}</div>
@@ -889,6 +985,30 @@ export class TankBattleApp {
       </div>
     `;
 
+    this.root.querySelectorAll<HTMLElement>('[data-pick-bot]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.getAttribute('data-pick-bot');
+        if (!id) return;
+        const exists = this.selectedSwarmIds.includes(id);
+        if (exists) {
+          if (this.selectedSwarmIds.length <= 1) return; // keep at least 1 model
+          this.selectedSwarmIds = this.selectedSwarmIds.filter((x) => x !== id);
+        } else {
+          this.selectedSwarmIds = [...this.selectedSwarmIds, id];
+        }
+        this.rebuildSwarmLineup();
+        this.renderLineup();
+      });
+    });
+
+    this.root.querySelectorAll<HTMLElement>('[data-ally-mode]').forEach((el) => {
+      el.addEventListener('click', () => {
+        this.swarmModelsAllied = el.getAttribute('data-ally-mode') === 'ally';
+        this.rebuildSwarmLineup();
+        this.renderLineup();
+      });
+    });
+
     this.root.querySelector('#btnStartNow')?.addEventListener('click', () => {
       this.launchRound();
     });
@@ -903,6 +1023,8 @@ export class TankBattleApp {
     const stageSub =
       this.mode === 'stage1_gauntlet' || this.mode === 'human_vs_laika'
         ? '第一关 · 闯关'
+        : this.mode === 'ai_duel'
+        ? '巅峰单挑 · 1v1'
         : this.mode === 'hunt20_swarm'
         ? '终极围剿 · 友伤开启'
         : this.mode === 'ffa20_royale'
@@ -911,6 +1033,8 @@ export class TankBattleApp {
     const footerRule =
       this.mode === 'stage1_gauntlet'
         ? '一局定输赢'
+        : this.mode === 'ai_duel'
+        ? '巅峰单挑 · 1v1'
         : this.mode === 'hunt20_swarm'
         ? '友伤开启 · 活到最后'
         : '最后存活 +1';

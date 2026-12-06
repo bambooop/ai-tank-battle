@@ -1,6 +1,7 @@
 import { AbstractPlayer, type BotFactory } from '../sdk/abstract-player.ts';
 import { LaikaBot } from './laika.ts';
 import { GeminiContestant, GEMINI_META } from './contestants/gemini.ts';
+import { Gpt62AstraContestant, GPT62ASTRA_META } from './contestants/gpt62astra.ts';
 import type { ContestantMetadata } from '../engine/types.ts';
 
 export interface RegisteredBot {
@@ -12,6 +13,7 @@ export interface RegisteredBot {
 /** Real AI contestants currently registered in the arena (no placeholder bots). */
 export const CONTESTANTS: readonly RegisteredBot[] = [
   { id: 'gemini4neon', meta: GEMINI_META, create: () => new GeminiContestant() },
+  { id: 'gpt6.2astra', meta: GPT62ASTRA_META, create: () => new Gpt62AstraContestant() },
 ];
 
 export const LAIKA_ENTRY: RegisteredBot = {
@@ -30,7 +32,12 @@ export const LAIKA_ENTRY: RegisteredBot = {
 export const ALL_BOTS: readonly RegisteredBot[] = [...CONTESTANTS, LAIKA_ENTRY];
 
 export function getBotById(id: string): RegisteredBot | undefined {
-  const normalized = id === 'gemini' ? 'gemini4neon' : id;
+  const normalized =
+    id === 'gemini'
+      ? 'gemini4neon'
+      : id === 'gpt' || id === 'gpt62astra'
+      ? 'gpt6.2astra'
+      : id;
   return ALL_BOTS.find((b) => b.id === normalized);
 }
 
@@ -70,34 +77,71 @@ const FFA20_PALETTE = [
   '#e64980', '#15aabf', '#94d82d', '#ffffff',
 ];
 
-/** Build a 20-tank Free-For-All (不分敌我) Battle Royale roster: all registered CONTESTANTS + Laika fillers up to 20. */
-export function buildTwentyTankFfaRoster(): AbstractPlayer[] {
-  const roster: AbstractPlayer[] = CONTESTANTS.map((c) => c.create());
-  for (let i = 1; roster.length < 20; i++) {
-    const color = FFA20_PALETTE[(i - 1) % FFA20_PALETTE.length];
-    roster.push(createLaikaClone(`laika_ffa_${i}`, `Laika #${i}`, color, `#${i}`));
+function pickContestantBots(selectedIds?: readonly string[]): RegisteredBot[] {
+  if (!selectedIds || selectedIds.length === 0) return [...CONTESTANTS];
+  const wanted = new Set(selectedIds);
+  const picked = CONTESTANTS.filter((c) => wanted.has(c.id));
+  return picked.length > 0 ? picked : CONTESTANTS.slice(0, 1);
+}
+
+/**
+ * Build a 20-tank Free-For-All (or Allied Models vs FFA) roster:
+ * - Includes selected CONTESTANTS (defaults to all) + Laika fillers up to 20.
+ * - When `allySelected` is true and >= 2 models are selected, those models share team `'models_ally'`
+ *   while every Laika filler remains solo (`teams[id] = id`).
+ */
+export function buildTwentyTankFfaRoster(
+  selectedIds?: readonly string[],
+  allySelected = false
+): {
+  players: AbstractPlayer[];
+  teams?: Record<string, string>;
+  targetIds: string[];
+} {
+  const chosen = pickContestantBots(selectedIds);
+  const players: AbstractPlayer[] = chosen.map((c) => c.create());
+  const targetIds = players.map((p) => p.meta.id);
+  const useAlly = allySelected && players.length >= 2;
+  const teams: Record<string, string> | undefined = useAlly ? {} : undefined;
+
+  if (teams) {
+    for (const p of players) teams[p.meta.id] = 'models_ally';
   }
-  return roster;
+
+  for (let i = 1; players.length < 20; i++) {
+    const color = FFA20_PALETTE[(i - 1) % FFA20_PALETTE.length];
+    const id = `laika_ffa_${i}`;
+    players.push(createLaikaClone(id, `Laika #${i}`, color, `#${i}`));
+    if (teams) teams[id] = id;
+  }
+
+  return { players, teams, targetIds };
 }
 
 /**
  * Build a 20-tank Targeted Hunter-Swarm roster:
- * - Includes ALL registered AI models in CONTESTANTS (gemini4neon + any future models).
+ * - Includes selected CONTESTANTS (defaults to all; auto-supports any future models).
+ * - When `allySelected` is true and >= 2 models are selected, those models share team `'models_ally'`;
+ *   otherwise each model is solo (`teams[id] = id`).
  * - Remaining slots up to 20 are Laika hunters sharing team `'hunters'` so they ONLY target
- *   the contestant models (never aiming at other hunters), while `friendlyFire: true` keeps
- *   all bullets/lasers/mines lethal to every tank on the field.
+ *   the contestant models, while `friendlyFire: true` keeps all bullets/lasers/mines lethal to everyone.
  */
-export function buildTwentyTankHuntRoster(): {
+export function buildTwentyTankHuntRoster(
+  selectedIds?: readonly string[],
+  allySelected = false
+): {
   players: AbstractPlayer[];
   teams: Record<string, string>;
   targetIds: string[];
 } {
-  const players: AbstractPlayer[] = CONTESTANTS.map((c) => c.create());
+  const chosen = pickContestantBots(selectedIds);
+  const players: AbstractPlayer[] = chosen.map((c) => c.create());
   const teams: Record<string, string> = {};
   const targetIds: string[] = [];
+  const useAlly = allySelected && players.length >= 2;
 
   for (const p of players) {
-    teams[p.meta.id] = p.meta.id;
+    teams[p.meta.id] = useAlly ? 'models_ally' : p.meta.id;
     targetIds.push(p.meta.id);
   }
 

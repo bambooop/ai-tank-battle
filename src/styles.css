@@ -1216,3 +1216,108 @@ body,
   font-weight: 600;
   pointer-events: none;
 }
+
+/* ================= 20-Tank Model & Team Picker ================= */
+
+.swarm-picker-bar {
+  width: min(100%, 960px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px 18px;
+  padding: 12px 16px;
+  margin-bottom: 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.swarm-picker-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+}
+
+.swarm-picker-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.7);
+}
+
+.swarm-picker-hint {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.swarm-picker-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.swarm-pick-chip,
+.swarm-ally-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  background: rgba(255, 255, 255, 0.06);
+  color: rgba(255, 255, 255, 0.78);
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.swarm-pick-chip:hover,
+.swarm-ally-toggle:hover {
+  border-color: rgba(255, 255, 255, 0.45);
+  color: #ffffff;
+}
+
+.swarm-pick-chip.active {
+  background: rgba(16, 163, 127, 0.22);
+  border-color: rgba(16, 163, 127, 0.85);
+  color: #ffffff;
+}
+
+.swarm-ally-toggle.active {
+  background: rgba(214, 69, 58, 0.28);
+  border-color: rgba(235, 95, 85, 0.9);
+  color: #ffffff;
+}
+
+.swarm-pick-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+  flex-shrink: 0;
+}
+
+.swarm-pick-mark {
+  opacity: 0.85;
+  font-size: 11px;
+}
+
+.lineup-card {
+  position: relative;
+}
+
+.ally-badge {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  background: rgba(214, 69, 58, 0.9);
+  color: #ffffff;
+  letter-spacing: 0.04em;
+}

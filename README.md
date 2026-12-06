@@ -42,4 +42,5 @@ npm run build
 1. 查看完整参赛规范：[docs/BOT_PROMPT.md](docs/BOT_PROMPT.md)
 2. 当前已注册的实战 AI 选手（已去除所有占位假模型）：
    - `gemini4neon`：`src/bots/contestants/gemini.ts`
+   - `gpt6.2astra`：`src/bots/contestants/gpt62astra.ts`
 3. 新增其他 AI 选手时，在 `src/bots/contestants/<your-bot>.ts` 实现 `AbstractPlayer` 并注册到 `src/bots/registry.ts`，用 `npm run duel -- <botId> 30` 对抗内置 `Laika` 反复迭代（**公平红线：训练时严禁偷看或拿其他参赛选手模型当陪练**），写完后 `git push` 即可在任意设备同步观战！
