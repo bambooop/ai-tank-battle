@@ -2,7 +2,7 @@ import { AbstractPlayer, type BotFactory } from '../sdk/abstract-player.ts';
 import { LaikaBot } from './laika.ts';
 import { GeminiContestant, GEMINI_META } from './contestants/gemini.ts';
 import { Gpt62AstraContestant, GPT62ASTRA_META } from './contestants/gpt62astra.ts';
-import { Claude55SonnetContestant, CLAUDE55SONNET_META } from './contestants/claude55sonnet.ts';
+import { Claude55OpusContestant, CLAUDE55OPUS_META } from './contestants/claude55opus.ts';
 import type { ContestantMetadata } from '../engine/types.ts';
 
 export interface RegisteredBot {
@@ -15,7 +15,7 @@ export interface RegisteredBot {
 export const CONTESTANTS: readonly RegisteredBot[] = [
   { id: 'gemini4neon', meta: GEMINI_META, create: () => new GeminiContestant() },
   { id: 'gpt6.2astra', meta: GPT62ASTRA_META, create: () => new Gpt62AstraContestant() },
-  { id: 'claude55sonnet', meta: CLAUDE55SONNET_META, create: () => new Claude55SonnetContestant() },
+  { id: 'claude55opus', meta: CLAUDE55OPUS_META, create: () => new Claude55OpusContestant() },
 ];
 
 export const LAIKA_ENTRY: RegisteredBot = {
@@ -39,8 +39,8 @@ export function getBotById(id: string): RegisteredBot | undefined {
       ? 'gemini4neon'
       : id === 'gpt' || id === 'gpt62astra'
       ? 'gpt6.2astra'
-      : id === 'claude' || id === 'claude55'
-      ? 'claude55sonnet'
+      : id === 'claude' || id === 'claude55' || id === 'opus' || id === 'opus5.5' || id === 'claude5.5opus'
+      ? 'claude55opus'
       : id;
   return ALL_BOTS.find((b) => b.id === normalized);
 }
