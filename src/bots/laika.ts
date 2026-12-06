@@ -36,6 +36,7 @@ export class LaikaBot extends AbstractPlayer {
   private lastShotTick = -999;
   private recoilUntilTick = -999;
   private recoilTurn = 1;
+  private staggerSlot = 0;
 
   constructor(id = 'laika', name = 'Laika', shortName = 'Laika') {
     super({
@@ -46,6 +47,29 @@ export class LaikaBot extends AbstractPlayer {
       color: '#333742',
       isBoss: true,
     });
+    let h = 0;
+    for (let i = 0; i < id.length; i++) h = (h * 31 + id.charCodeAt(i)) | 0;
+    this.staggerSlot = Math.abs(h) % 5;
+  }
+
+  private emit(
+    ctx: BotContext,
+    throttle: number,
+    turn: number,
+    fire: boolean,
+    debug: BotDebugInfo,
+    crowdTicks: number
+  ): Decision {
+    // 1v1 and 4-way remain 100% bit-for-bit identical; stagger & batch ONLY in >= 8-tank swarms!
+    if (ctx.tanks.length < 8 || fire) {
+      return { throttle, turn, fire, debug };
+    }
+    const ticks = ctx.tick <= 2 ? 2 + this.staggerSlot : crowdTicks;
+    if (ticks <= 1) return { throttle, turn, fire: false, debug };
+    return {
+      segments: [{ ticks, throttle, turn, fire: false }],
+      debug,
+    };
   }
 
   onRoundStart(): void {
@@ -73,46 +97,47 @@ export class LaikaBot extends AbstractPlayer {
     const evade = this.findEvadeMove(ctx);
     if (enemies.length === 0) {
       return evade
-        ? {
-            throttle: evade.throttle,
-            turn: evade.turn,
-            fire: false,
-            debug: { mode: 'VICTORY_DODGE', evadeVector: { from: { x: self.x, y: self.y }, to: evade.escapePoint } },
-          }
-        : { throttle: 0, turn: 0, fire: false, debug: { mode: 'VICTORY' } };
+        ? this.emit(
+            ctx,
+            evade.throttle,
+            evade.turn,
+            false,
+            { mode: 'VICTORY_DODGE', evadeVector: { from: { x: self.x, y: self.y }, to: evade.escapePoint } },
+            2
+          )
+        : this.emit(ctx, 0, 0, false, { mode: 'VICTORY' }, 4);
     }
 
     // 2) Law 2: Surgical 0/1/2-bounce (or 6-bounce Laser) kill shot solver
-    const shot = this.findLethalShot(ctx);
     const canFire =
       self.fireCooldown <= 0 &&
       (self.heldWeapon !== null || self.ammo > 0 || ctx.unlimitedAmmo);
+    const skipShotInCrowd =
+      ctx.tanks.length >= 8 && (!canFire || ctx.tick - this.lastShotTick < 18);
+    const shot = skipShotInCrowd ? null : this.findLethalShot(ctx);
 
     if (evade) {
       const opportunisticFire = Boolean(
         canFire && shot && Math.abs(angleDiff(self.angle, shot.angle)) < 0.08 && ctx.tick - this.lastShotTick >= 22
       );
       if (opportunisticFire) this.triggerRecoil(ctx);
-      return {
-        throttle: evade.throttle,
-        turn: evade.turn,
-        fire: opportunisticFire,
-        debug: {
+      return this.emit(
+        ctx,
+        evade.throttle,
+        evade.turn,
+        opportunisticFire,
+        {
           mode: 'SIDESTEP',
           evadeVector: { from: { x: self.x, y: self.y }, to: evade.escapePoint },
           aimRays: shot ? [shot.ray] : undefined,
         },
-      };
+        3
+      );
     }
 
     // Cobra Recoil-Step: right after firing, peel diagonally off the firing line to dodge return fire!
     if (ctx.tick < this.recoilUntilTick) {
-      return {
-        throttle: -1,
-        turn: this.recoilTurn,
-        fire: false,
-        debug: { mode: 'COBRA_PEEL' },
-      };
+      return this.emit(ctx, -1, this.recoilTurn, false, { mode: 'COBRA_PEEL' }, 4);
     }
 
     // Drop mine tactically if an enemy is chasing close behind
@@ -133,16 +158,18 @@ export class LaikaBot extends AbstractPlayer {
       const turn = clamp(err * 5.5, -1, 1);
       // Never charge straight into an opponent's muzzle while lining up a corridor shot!
       const throttle = shot.bounces === 0 && shot.dist < 220 ? -0.35 : 0;
-      return {
+      return this.emit(
+        ctx,
         throttle,
         turn,
-        fire: shouldFire,
-        debug: {
+        shouldFire,
+        {
           mode: shot.bounces === 0 ? 'SNIPE_DIRECT' : `SNIPE_BANK_${shot.bounces}`,
           aimRays: [shot.ray],
           targetPoint: shot.targetPoint,
         },
-      };
+        3
+      );
     }
 
     // 3) Law 3: Corner-cutting BFS stalk toward nearest enemy (or nearby high-value pickup)
@@ -160,12 +187,7 @@ export class LaikaBot extends AbstractPlayer {
       !sweepWall(self, { x: Math.cos(self.angle), y: Math.sin(self.angle) }, 56, 4, map).hit;
     if (fireHoming) this.lastShotTick = ctx.tick;
 
-    return {
-      throttle: stalk.throttle,
-      turn: stalk.turn,
-      fire: fireHoming,
-      debug,
-    };
+    return this.emit(ctx, stalk.throttle, stalk.turn, fireHoming, debug, 5);
   }
 
   /** Law 1: Predict incoming bouncing shells & armed mines; sidestep into cleanest open space. */
@@ -178,12 +200,14 @@ export class LaikaBot extends AbstractPlayer {
     let threatNx = 0;
     let threatNy = 0;
 
+    const activeTraces: Array<{ b: (typeof bullets)[number]; trace: ReturnType<typeof traceBounces> }> = [];
     for (const b of bullets) {
       if (b.ownerId === self.id && b.age < CONTEST_PROFILE.selfHitGrace + 0.06) continue;
       const lookDist = Math.min(b.speed * 0.92, b.speed * b.remaining);
       if (distance(self, b) > lookDist + dangerR + 24) continue;
 
       const trace = traceBounces({ x: b.x, y: b.y }, b.angle, 2, lookDist, b.radius, map);
+      activeTraces.push({ b, trace });
       let traveled = 0;
       for (const seg of trace.segments) {
         const cp = closestPointOnSegment(self.x, self.y, seg.from.x, seg.from.y, seg.to.x, seg.to.y);
@@ -227,15 +251,6 @@ export class LaikaBot extends AbstractPlayer {
     }
 
     if (worstUrgency <= 0) return null;
-
-    // Precompute bounced traces for nearby bullets so curved evade maneuvers stay cleanly off ALL segments
-    const activeTraces = bullets
-      .filter((b) => !(b.ownerId === self.id && b.age < CONTEST_PROFILE.selfHitGrace + 0.04))
-      .filter((b) => distance(self, b) < b.speed * 1.1 + 50)
-      .map((b) => ({
-        b,
-        trace: traceBounces({ x: b.x, y: b.y }, b.angle, 2, Math.min(b.speed * 1.0, b.speed * b.remaining), b.radius, map),
-      }));
 
     // Test 6 crisp evade primitives with 3-step curved arc integration (total 0.45s)
     const candidates = [
@@ -306,16 +321,30 @@ export class LaikaBot extends AbstractPlayer {
     const projRadius = isLaser ? WEAPONS.laser.radius : SHELL_RADIUS;
     const projSpeed = isLaser ? 99999 : isFrag ? WEAPONS.frag.speed : CONTEST_PROFILE.shellSpeed;
 
-    // Candidate angles: direct lead angles to every enemy + 48 uniform bank-shot rays
+    // Prune enemies geometrically unreachable within maxRange (100% lossless!)
+    const isCrowd = ctx.tanks.length >= 8;
+    let inRangeEnemies = isLaser
+      ? enemies
+      : enemies.filter((e) => distance(self, e) <= maxRange + 45);
+    if (inRangeEnemies.length === 0) return null;
+    if (isCrowd && inRangeEnemies.length > 4) {
+      inRangeEnemies = inRangeEnemies
+        .slice()
+        .sort((a, b) => distance(self, a) - distance(self, b))
+        .slice(0, 4);
+    }
+
+    // Candidate angles: direct lead angles to reachable enemies + uniform bank-shot rays
     const angles: number[] = [];
-    for (const e of enemies) {
+    for (const e of inRangeEnemies) {
       const d = distance(self, e);
       const leadT = isLaser ? 0 : Math.min(0.65, d / projSpeed);
       const leadPt = { x: e.x + e.vx * leadT, y: e.y + e.vy * leadT };
       angles.push(bearing(self, e));
       angles.push(bearing(self, leadPt));
     }
-    const RAY_COUNT = isLaser ? 64 : 44;
+    const RAY_COUNT =
+      isCrowd ? (isLaser ? 36 : 16) : isLaser ? 64 : 44;
     for (let i = 0; i < RAY_COUNT; i++) {
       angles.push(wrapAngle(self.angle + (i / RAY_COUNT) * Math.PI * 2));
     }
@@ -353,7 +382,7 @@ export class LaikaBot extends AbstractPlayer {
 
         // Check enemy hit with mild velocity lead for non-laser shells
         let closestSegDist = seg.dist;
-        for (const e of enemies) {
+        for (const e of inRangeEnemies) {
           const eta = isLaser ? 0 : Math.min(0.55, (traveled + seg.dist * 0.5) / projSpeed);
           const predPose = {
             x: e.x + e.vx * eta * 0.65,
@@ -399,13 +428,13 @@ export class LaikaBot extends AbstractPlayer {
     const { self, enemies, pickups, map } = ctx;
     const myCell = cellAt(self, map);
 
-    // Find closest enemy by real BFS corridor steps
+    // Find closest enemy by real BFS corridor steps (ONE BFS from myCell gives exact distance to ALL enemies & pickups!)
+    const myField = bfsDistanceField(myCell, map);
     let targetCell = cellAt(enemies[0], map);
     let bestEnemySteps = Infinity;
     for (const e of enemies) {
       const ec = cellAt(e, map);
-      const field = bfsDistanceField(ec, map);
-      const steps = field[myCell.row * map.cols + myCell.col];
+      const steps = myField[ec.row * map.cols + ec.col];
       if (steps >= 0 && steps < bestEnemySteps) {
         bestEnemySteps = steps;
         targetCell = ec;
@@ -416,8 +445,7 @@ export class LaikaBot extends AbstractPlayer {
     let mode = 'STALK';
     for (const p of pickups) {
       const pc = cellAt(p, map);
-      const field = bfsDistanceField(pc, map);
-      const steps = field[myCell.row * map.cols + myCell.col];
+      const steps = myField[pc.row * map.cols + pc.col];
       const bonus = p.type === 'laser' || p.type === 'shield' || p.type === 'homing' ? 4 : 3;
       if (steps >= 0 && steps <= bonus && steps < bestEnemySteps) {
         targetCell = pc;

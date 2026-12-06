@@ -31,11 +31,23 @@ export function neighbors(col: number, row: number, map: ReadonlyGameMap): GridC
   return out;
 }
 
+const bfsFieldCache = new WeakMap<ReadonlyGameMap, Map<number, Int16Array>>();
+
 /**
  * Fast BFS shortest-path distance grid from a target cell to every cell in the 20x10 maze.
+ * Cached per immutable map instance via WeakMap (zero leaks, O(1) repeat queries!).
  * Returns Int16Array of length rows*cols where dist[row*cols + col] is step count (-1 if unreachable).
  */
 export function bfsDistanceField(target: GridCell, map: ReadonlyGameMap): Int16Array {
+  let mapCache = bfsFieldCache.get(map);
+  if (!mapCache) {
+    mapCache = new Map<number, Int16Array>();
+    bfsFieldCache.set(map, mapCache);
+  }
+  const startIdx = target.row * map.cols + target.col;
+  const cached = mapCache.get(startIdx);
+  if (cached) return cached;
+
   const total = map.cols * map.rows;
   const dist = new Int16Array(total);
   dist.fill(-1);
@@ -45,7 +57,6 @@ export function bfsDistanceField(target: GridCell, map: ReadonlyGameMap): Int16A
   let head = 0;
   let tail = 0;
 
-  const startIdx = target.row * map.cols + target.col;
   dist[startIdx] = 0;
   qCol[tail] = target.col;
   qRow[tail] = target.row;
@@ -99,6 +110,7 @@ export function bfsDistanceField(target: GridCell, map: ReadonlyGameMap): Int16A
     }
   }
 
+  mapCache.set(startIdx, dist);
   return dist;
 }
 

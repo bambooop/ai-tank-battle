@@ -63,19 +63,27 @@ export class SafeBotRunner {
     }
   }
 
+  hasPendingPlan(): boolean {
+    return this.planQueue.length > 0;
+  }
+
+  consumePending(): SafeStepCommand {
+    const seg = this.planQueue[0];
+    seg.remaining--;
+    if (seg.remaining <= 0) {
+      this.planQueue.shift();
+    }
+    return {
+      throttle: seg.throttle,
+      turn: seg.turn,
+      fire: seg.fire,
+      debug: this.lastDebug,
+    };
+  }
+
   nextCommand(ctx: BotContext): SafeStepCommand {
     if (this.planQueue.length > 0) {
-      const seg = this.planQueue[0];
-      seg.remaining--;
-      if (seg.remaining <= 0) {
-        this.planQueue.shift();
-      }
-      return {
-        throttle: seg.throttle,
-        turn: seg.turn,
-        fire: seg.fire,
-        debug: this.lastDebug,
-      };
+      return this.consumePending();
     }
 
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();

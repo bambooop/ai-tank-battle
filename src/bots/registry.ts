@@ -70,12 +70,43 @@ const FFA20_PALETTE = [
   '#e64980', '#15aabf', '#94d82d', '#ffffff',
 ];
 
-/** Build a 20-tank Free-For-All (不分敌我) Battle Royale roster: gemini4neon + 19 colorful Laika combatants. */
+/** Build a 20-tank Free-For-All (不分敌我) Battle Royale roster: all registered CONTESTANTS + Laika fillers up to 20. */
 export function buildTwentyTankFfaRoster(): AbstractPlayer[] {
-  const roster: AbstractPlayer[] = CONTESTANTS.slice(0, 1).map((c) => c.create());
+  const roster: AbstractPlayer[] = CONTESTANTS.map((c) => c.create());
   for (let i = 1; roster.length < 20; i++) {
     const color = FFA20_PALETTE[(i - 1) % FFA20_PALETTE.length];
     roster.push(createLaikaClone(`laika_ffa_${i}`, `Laika #${i}`, color, `#${i}`));
   }
   return roster;
+}
+
+/**
+ * Build a 20-tank Targeted Hunter-Swarm roster:
+ * - Includes ALL registered AI models in CONTESTANTS (gemini4neon + any future models).
+ * - Remaining slots up to 20 are Laika hunters sharing team `'hunters'` so they ONLY target
+ *   the contestant models (never aiming at other hunters), while `friendlyFire: true` keeps
+ *   all bullets/lasers/mines lethal to every tank on the field.
+ */
+export function buildTwentyTankHuntRoster(): {
+  players: AbstractPlayer[];
+  teams: Record<string, string>;
+  targetIds: string[];
+} {
+  const players: AbstractPlayer[] = CONTESTANTS.map((c) => c.create());
+  const teams: Record<string, string> = {};
+  const targetIds: string[] = [];
+
+  for (const p of players) {
+    teams[p.meta.id] = p.meta.id;
+    targetIds.push(p.meta.id);
+  }
+
+  for (let i = 1; players.length < 20; i++) {
+    const color = FFA20_PALETTE[(i - 1) % FFA20_PALETTE.length];
+    const id = `hunter_${i}`;
+    players.push(createLaikaClone(id, `猎犬 #${i}`, color, `H${i}`));
+    teams[id] = 'hunters';
+  }
+
+  return { players, teams, targetIds };
 }

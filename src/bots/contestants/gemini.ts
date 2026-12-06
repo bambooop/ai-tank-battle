@@ -952,7 +952,9 @@ export class GeminiContestant extends AbstractPlayer {
     const { self, bullets, map } = ctx;
     if (bullets.length === 0) return [];
 
-    const stormMode = bullets.length > 32;
+    const isSwarm = ctx.enemies.length >= 5;
+    const stormMode = bullets.length > (isSwarm ? 18 : 32);
+    const maxStormBullets = isSwarm ? 28 : 44;
     const scored: Array<{ b: BulletObservation; priority: number }> = [];
     for (const b of bullets) {
       if (this.coupledHomingIds.has(b.id)) continue;
@@ -971,9 +973,9 @@ export class GeminiContestant extends AbstractPlayer {
       scored.push({ b, priority });
     }
 
-    if (stormMode && scored.length > 44) {
+    if (stormMode && scored.length > maxStormBullets) {
       scored.sort((a, b) => a.priority - b.priority);
-      scored.length = 44;
+      scored.length = maxStormBullets;
     } else if (stormMode) {
       scored.sort((a, b) => a.priority - b.priority);
     }
@@ -982,7 +984,7 @@ export class GeminiContestant extends AbstractPlayer {
 
     for (let idx = 0; idx < scored.length; idx++) {
       const { b } = scored[idx];
-      const lookTime = Math.min(!stormMode ? 2.2 : idx < 24 ? 1.95 : 1.25, b.remaining);
+      const lookTime = Math.min(!stormMode ? 2.2 : idx < 16 ? 1.85 : 1.15, b.remaining);
 
       if (b.kind === 'homing') {
         const hSegs = this.forecastHomingBullet(ctx, b, lookTime);
@@ -992,7 +994,7 @@ export class GeminiContestant extends AbstractPlayer {
         }
       }
 
-      const maxBounces = !stormMode ? 5 : idx < 24 ? 4 : 2;
+      const maxBounces = !stormMode ? 5 : idx < 16 ? 3 : 2;
       const maxDist = b.speed * lookTime;
       const trace = traceBounces({ x: b.x, y: b.y }, b.angle, maxBounces, maxDist, b.radius, map);
       const segs: TimedSegment[] = [];
@@ -1328,7 +1330,7 @@ export class GeminiContestant extends AbstractPlayer {
     if (
       this.cachedSwarmPlan &&
       this.cachedSwarmPlan.myIdx === myIdx &&
-      ctx.tick - this.cachedSwarmPlan.tick < 6
+      ctx.tick - this.cachedSwarmPlan.tick < 10
     ) {
       return this.cachedSwarmPlan;
     }

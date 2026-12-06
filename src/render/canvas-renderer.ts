@@ -563,7 +563,9 @@ export class ArenaCanvasRenderer {
       drawWeaponBadgeCanvas(ctx, t.activeBuff, t.x, badgeY, 16, 0.96);
     }
 
-    const isHero = t.id === 'gemini4neon' || Boolean(t.isHuman);
+    const isHero =
+      Boolean(t.isHuman) ||
+      (!t.isBoss && !t.id.startsWith('laika_ffa_') && !t.id.startsWith('hunter_'));
     ctx.save();
     ctx.font = isCrowded
       ? isHero
@@ -580,8 +582,8 @@ export class ArenaCanvasRenderer {
     const labelX = Math.max(halfW + 4, Math.min(mapWidth - halfW - 4, t.x));
 
     if (isCrowded && isHero) {
-      // High-contrast hero pill so gemini4neon is unmistakable in 20-tank chaos!
-      ctx.fillStyle = 'rgba(143, 68, 216, 0.92)';
+      // High-contrast hero pill so gemini4neon & any future models are unmistakable in 20-tank chaos!
+      ctx.fillStyle = t.color === '#ffffff' ? 'rgba(31, 35, 46, 0.92)' : t.color;
       roundedRectPath(ctx, labelX - halfW, clampedLabelY - 8.5, halfW * 2, 17, 8.5);
       ctx.fill();
       ctx.fillStyle = '#ffffff';

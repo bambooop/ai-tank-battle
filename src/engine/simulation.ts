@@ -319,6 +319,13 @@ export class TankSimulation {
       const runner = this.runners.get(t.id);
       if (!runner) continue;
 
+      if (runner.hasPendingPlan()) {
+        const cmd = runner.consumePending();
+        commands.set(t.id, cmd);
+        this.debugByTank.set(t.id, cmd.debug);
+        continue;
+      }
+
       const ctx: BotContext = {
         tick: this.tick,
         time: this.time,
