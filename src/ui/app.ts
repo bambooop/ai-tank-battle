@@ -83,6 +83,10 @@ export class TankBattleApp {
   private activeTargetIds = new Set<string>();
   private selectedSwarmIds: string[] = CONTESTANTS.map((c) => c.id);
   private swarmModelsAllied = true;
+  private selectedDuelIds: [string, string] = [
+    CONTESTANTS[0]?.id ?? 'laika',
+    CONTESTANTS[1]?.id ?? 'laika',
+  ];
   private statsMap: Map<string, ContestantMatchStats> = new Map();
   private currentRound = 1;
   private totalRounds = 10;
@@ -204,9 +208,7 @@ export class TankBattleApp {
       this.totalRounds = 10;
       this.currentRound = 1;
       this.activeHumanPlayer = null;
-      const pair = CONTESTANTS.slice(0, 2).map((c) => c.create());
-      if (pair.length < 2) pair.push(new LaikaBot());
-      this.setupRoster(pair);
+      this.rebuildDuelLineup();
       this.screen = 'lineup';
       this.renderScreen();
       return;
@@ -260,6 +262,15 @@ export class TankBattleApp {
     const challenger = CONTESTANTS[index].create();
     this.setupRoster([challenger, new LaikaBot()]);
     this.launchRound();
+  }
+
+  private rebuildDuelLineup(): void {
+    const pool = [...CONTESTANTS, LAIKA_ENTRY];
+    const [aId, bId] = this.selectedDuelIds;
+    const entryA = pool.find((x) => x.id === aId) ?? pool[0];
+    const entryB = pool.find((x) => x.id === bId && x.id !== entryA.id) ?? pool.find((x) => x.id !== entryA.id) ?? LAIKA_ENTRY;
+    this.selectedDuelIds = [entryA.id, entryB.id];
+    this.setupRoster([entryA.create(), entryB.create()]);
   }
 
   private rebuildSwarmLineup(): void {
@@ -746,14 +757,12 @@ export class TankBattleApp {
               <span class="mode-tag">巅峰单挑 · 1v1</span>
               <span style="font-size:12px;color:#8a8e9c;">共 10 局</span>
             </div>
-            <div class="mode-title">${CONTESTANTS[0].meta.shortName} vs ${CONTESTANTS[1].meta.shortName}</div>
+            <div class="mode-title">AI 巅峰 1v1 单挑</div>
             <div class="mode-desc">
-              两大实战 AI 模型正面 1v1 单挑 10 局，零干扰纯硬核弹道与道具博弈！
+              任选两位实战 AI 模型（${CONTESTANTS.map((c) => c.meta.shortName).join(' / ')} / Laika）正面 1v1 单挑 10 局！
             </div>
             <div class="mode-icons">
-              ${tankSvg(CONTESTANTS[0].meta.color, 34)}
-              <span style="font-weight:900;color:#d6453a;margin:0 4px;">VS</span>
-              ${tankSvg(CONTESTANTS[1].meta.color, 34)}
+              ${CONTESTANTS.slice(0, 3).map((c) => tankSvg(c.meta.color, 32)).join('')}
             </div>
           </button>`
               : ''
@@ -978,11 +987,53 @@ export class TankBattleApp {
       `
       : '';
 
+    const isDuelMode = this.mode === 'ai_duel';
+    const duelPool = [...CONTESTANTS, LAIKA_ENTRY];
+    const duelPickerHtml = isDuelMode
+      ? `
+        <div class="swarm-picker-bar">
+          <div class="swarm-picker-group">
+            <span class="swarm-picker-label">选手 1：</span>
+            <div class="swarm-picker-chips">
+              ${duelPool
+                .map((c) => {
+                  const active = this.selectedDuelIds[0] === c.id;
+                  return `
+                    <button class="swarm-pick-chip ${active ? 'active' : ''}" data-duel-slot="0" data-duel-bot="${c.id}">
+                      <span class="swarm-pick-dot" style="background:${c.meta.color};"></span>
+                      <span>${c.meta.shortName}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+          <div class="swarm-picker-group">
+            <span class="swarm-picker-label">选手 2：</span>
+            <div class="swarm-picker-chips">
+              ${duelPool
+                .map((c) => {
+                  const active = this.selectedDuelIds[1] === c.id;
+                  return `
+                    <button class="swarm-pick-chip ${active ? 'active' : ''}" data-duel-slot="1" data-duel-bot="${c.id}">
+                      <span class="swarm-pick-dot" style="background:${c.meta.color};"></span>
+                      <span>${c.meta.shortName}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+        </div>
+      `
+      : '';
+
     this.root.innerHTML = `
       <div class="dark-screen">
         <h1 class="dark-title">${title}</h1>
         <p class="dark-sub">${sub}</p>
         ${swarmPickerHtml}
+        ${duelPickerHtml}
 
         <div class="lineup-grid ${isSwarmMode ? 'swarm-lineup' : ''}">
           ${this.players
@@ -1010,6 +1061,24 @@ export class TankBattleApp {
         </div>
       </div>
     `;
+
+    this.root.querySelectorAll<HTMLElement>('[data-duel-bot]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const slot = Number(el.getAttribute('data-duel-slot')) === 1 ? 1 : 0;
+        const id = el.getAttribute('data-duel-bot');
+        if (!id) return;
+        const other: 0 | 1 = slot === 0 ? 1 : 0;
+        if (this.selectedDuelIds[other] === id) {
+          this.selectedDuelIds = [this.selectedDuelIds[1], this.selectedDuelIds[0]];
+        } else {
+          const next: [string, string] = [this.selectedDuelIds[0], this.selectedDuelIds[1]];
+          next[slot] = id;
+          this.selectedDuelIds = next;
+        }
+        this.rebuildDuelLineup();
+        this.renderLineup();
+      });
+    });
 
     this.root.querySelectorAll<HTMLElement>('[data-pick-bot]').forEach((el) => {
       el.addEventListener('click', () => {
