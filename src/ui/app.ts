@@ -1,5 +1,13 @@
 import { TankSimulation } from '../engine/simulation.ts';
-import { ALL_WEAPON_TYPES, CONTEST_PROFILE, WEAPONS } from '../engine/rules.ts';
+import {
+  ALL_WEAPON_TYPES,
+  CONTEST_PROFILE,
+  WEAPONS,
+  WEAPON_SPAWN_TOTAL_WEIGHT,
+  WEAPON_SPAWN_WEIGHTS,
+  compareMatchStats,
+  computeKdRatio,
+} from '../engine/rules.ts';
 import type { ContestantMatchStats } from '../engine/types.ts';
 import { AbstractPlayer } from '../sdk/abstract-player.ts';
 import { LaikaBot } from '../bots/laika.ts';
@@ -283,6 +291,7 @@ export class TankBattleApp {
         isBoss: p.meta.isBoss,
         isHuman: p.meta.isHuman,
         score: 0,
+        wins: 0,
         kills: 0,
         deaths: 0,
         shots: 0,
@@ -366,7 +375,8 @@ export class TankBattleApp {
     if (!this.sim) return;
     const outcome = this.sim.getOutcome();
 
-    // Accumulate round statistics
+    // Accumulate round statistics (Episode 6 scoring: +1 per enemy kill, +2 sole survivor bonus;
+    // 120s timeout or mutual kill still awards all kill points with no +2 survivor bonus)
     for (const t of this.sim.getTanks()) {
       const st = this.statsMap.get(t.id);
       if (!st) continue;
@@ -374,8 +384,10 @@ export class TankBattleApp {
       st.deaths += t.deaths;
       st.shots += t.shots;
       st.totalTimeSec += outcome.duration;
+      st.score += t.kills * CONTEST_PROFILE.scoring.killPoints;
       if (outcome.winnerId === t.id) {
-        st.score += 1;
+        st.wins = (st.wins ?? 0) + 1;
+        st.score += CONTEST_PROFILE.scoring.survivorBonus;
       }
     }
 
@@ -390,14 +402,17 @@ export class TankBattleApp {
       for (const tid of this.activeTargetIds) {
         if (tid !== outcome.winnerId) {
           const st = this.statsMap.get(tid);
-          if (st) st.score += 1;
+          if (st) {
+            st.wins = (st.wins ?? 0) + 1;
+            st.score += CONTEST_PROFILE.scoring.survivorBonus;
+          }
         }
       }
       const names = aliveAllies.map((t) => t.shortName).join(' + ');
       this.bannerText =
         aliveAllies.length >= 2
-          ? `模型联军 获胜！（${names}）`
-          : `${winnerTank ? winnerTank.name : names || '模型联军'} 率联军突围！`;
+          ? `模型联军 获胜 +2！（${names}）`
+          : `${winnerTank ? winnerTank.name : names || '模型联军'} 率联军突围 +2！`;
     } else if (!winnerTank && outcome.winnerTeam === 'hunters') {
       const aliveHunters = this.sim
         .getTanks()
@@ -405,13 +420,18 @@ export class TankBattleApp {
         .sort((a, b) => b.kills - a.kills);
       if (aliveHunters[0]) {
         const mvp = this.statsMap.get(aliveHunters[0].id);
-        if (mvp) mvp.score += 1;
+        if (mvp) {
+          mvp.wins = (mvp.wins ?? 0) + 1;
+          mvp.score += CONTEST_PROFILE.scoring.survivorBonus;
+        }
       }
       this.bannerText = `围剿军团 获胜（剩余 ${aliveHunters.length} 台）`;
+    } else if (outcome.timedOut) {
+      this.bannerText = '120 秒超时结束（击杀照常计分）';
     } else if (winnerTank && this.mode === 'hunt20_swarm' && this.activeTargetIds.has(winnerTank.id)) {
-      this.bannerText = `${winnerTank.name} 突出重围！`;
+      this.bannerText = `${winnerTank.name} 突出重围 +2！`;
     } else {
-      this.bannerText = winnerTank ? `${winnerTank.name} 夺冠` : '平局';
+      this.bannerText = winnerTank ? `${winnerTank.name} 唯一存活 +2` : '同归于尽（击杀照常计分）';
     }
     this.updateLiveHud();
     const bannerEl = this.root.querySelector<HTMLElement>('#roundBanner');
@@ -481,10 +501,13 @@ export class TankBattleApp {
       clockEl.textContent = `${mm}:${ss}`;
     }
 
-    // Find current leading score (> 0) for video-exact red highlight
+    // Find current leading live score (> 0) for red highlight
+    const roundDone = this.sim.getOutcome().finished;
     let maxScore = 0;
-    for (const st of this.statsMap.values()) {
-      if (st.score > maxScore) maxScore = st.score;
+    for (const t of tanks) {
+      const st = this.statsMap.get(t.id);
+      const liveScore = (st?.score ?? 0) + (roundDone ? 0 : t.kills * CONTEST_PROFILE.scoring.killPoints);
+      if (liveScore > maxScore) maxScore = liveScore;
     }
 
     const isSwarmHud = tanks.length > 6;
@@ -504,19 +527,20 @@ export class TankBattleApp {
       const ranked = tanks
         .map((t) => {
           const st = this.statsMap.get(t.id);
+          const liveKills = roundDone ? 0 : t.kills;
           return {
             t,
-            score: st?.score ?? 0,
-            totalKills: (st?.kills ?? 0) + (this.sim!.getOutcome().finished ? 0 : t.kills),
+            score: (st?.score ?? 0) + liveKills * CONTEST_PROFILE.scoring.killPoints,
+            totalKills: (st?.kills ?? 0) + liveKills,
           };
         })
-        .sort((a, b) => b.totalKills - a.totalKills || b.score - a.score || (b.t.alive ? 1 : 0) - (a.t.alive ? 1 : 0));
+        .sort((a, b) => b.score - a.score || b.totalKills - a.totalKills || (b.t.alive ? 1 : 0) - (a.t.alive ? 1 : 0));
 
-      // Update hero bottom slot (gemini4neon)
+      // Update hero bottom slot
       const hero = tanks[0];
       if (hero) {
         const st = this.statsMap.get(hero.id);
-        const score = st?.score ?? 0;
+        const score = (st?.score ?? 0) + (roundDone ? 0 : hero.kills * CONTEST_PROFILE.scoring.killPoints);
         const slot = this.root.querySelector<HTMLElement>(`[data-hud-id="${hero.id}"]`);
         if (slot) {
           slot.classList.toggle('dead', !hero.alive);
@@ -591,8 +615,9 @@ export class TankBattleApp {
 
     for (const t of tanks) {
       const st = this.statsMap.get(t.id);
-      const totalKills = (st?.kills ?? 0) + (this.sim.getOutcome().finished ? 0 : t.kills);
-      const score = st?.score ?? 0;
+      const liveKills = roundDone ? 0 : t.kills;
+      const totalKills = (st?.kills ?? 0) + liveKills;
+      const score = (st?.score ?? 0) + liveKills * CONTEST_PROFILE.scoring.killPoints;
 
       // Right sidebar kills
       const killRow = this.root.querySelector<HTMLElement>(`[data-kill-id="${t.id}"]`);
@@ -660,7 +685,7 @@ export class TankBattleApp {
           <div>
             <h1 class="editorial-title">AI 坦克大乱斗</h1>
             <p class="editorial-sub">
-              120Hz 固定步长迷宫弹道反弹竞技场 · 7 种道具 · 内置极简猎犬 Boss <strong>Laika</strong>（侧步躲弹 + 0~2 次反弹冷枪 + 切角追猎），并开放标准 <code>AbstractPlayer</code> SDK 供各家 AI 自主编写算法参战。
+              120Hz 固定步长迷宫弹道反弹竞技场 · 11 种道具（含神圣护盾/迷彩/磁场/电磁炮与激光蓄力/破片遥控引爆）· 击杀 +1 分 / 唯一存活 +2 分 · 内置机械猎犬 Boss <strong>Laika</strong> 与标准 <code>AbstractPlayer</code> SDK。
             </p>
           </div>
           <div class="ghost-num">01</div>
@@ -706,7 +731,7 @@ export class TankBattleApp {
             </div>
             <div class="mode-title">${CONTESTANTS.length === 1 ? `${CONTESTANTS[0].meta.shortName} vs 3× Laika 混战` : '四人 AI 10 局大乱斗'}</div>
             <div class="mode-desc">
-              1:1 复刻视频第二关：四台实战坦克同场 10 局混战（缺额自动由 Laika 补位），最后存活 +1 分，结束后展示「全场数据」。
+              1:1 复刻视频第二关：四台实战坦克同场 10 局混战（缺额自动由 Laika 补位），击杀 +1 分、唯一存活 +2 分，结束后展示「全场数据」。
             </div>
             <div class="mode-icons">
               ${buildFourTankRoster().map((p) => (p.meta.isBoss ? laikaSvg(34) : tankSvg(p.meta.color, 32))).join('')}
@@ -741,7 +766,7 @@ export class TankBattleApp {
             </div>
             <div class="mode-title">20人绝命大乱斗</div>
             <div class="mode-desc">
-              20 台坦克同场不分敌我自由混战（${CONTESTANTS.map((c) => c.meta.shortName).join('、')} + ${Math.max(0, 20 - CONTESTANTS.length)} 台各色 Laika 全员互打、无阵营），最后存活者吃鸡 +1 分！
+              20 台坦克同场不分敌我自由混战（${CONTESTANTS.map((c) => c.meta.shortName).join('、')} + ${Math.max(0, 20 - CONTESTANTS.length)} 台各色 Laika 全员互打、无阵营），击杀 +1 分、唯一存活 +2 分！
             </div>
             <div class="mode-icons">
               ${CONTESTANTS.slice(0, 3).map((c) => tankSvg(c.meta.color, 32)).join('')}
@@ -794,7 +819,7 @@ export class TankBattleApp {
             </div>
             <div class="mode-title">我 + ${CONTESTANTS.slice(0, 2).map((c) => c.meta.shortName).join(' + ')} 混战</div>
             <div class="mode-desc">
-              亲自加入 20×10 迷宫四人混战，与 ${CONTESTANTS.slice(0, 2).map((c) => c.meta.shortName).join('、')} 及 Laika 争夺七种道具，体验高强度反弹乱斗。
+              亲自加入 20×10 迷宫四人混战，与 ${CONTESTANTS.slice(0, 2).map((c) => c.meta.shortName).join('、')} 及 Laika 争夺十一种道具，体验高强度反弹乱斗。
             </div>
             <div class="mode-icons">
               ${tankSvg('#2ecc71', 32)}
@@ -806,7 +831,7 @@ export class TankBattleApp {
 
         <div class="lobby-footer">
           <div class="lobby-controls">
-            <button class="btn btn-outline" id="btnItemsGuide">07 七种道具图鉴</button>
+            <button class="btn btn-outline" id="btnItemsGuide">11 十一种道具图鉴</button>
             <button class="toggle-chip ${this.showDebug ? 'active' : ''}" id="btnToggleDebug">
               ${this.showDebug ? '✓' : '○'} AI 调试射线（观察反弹/躲弹）
             </button>
@@ -851,30 +876,31 @@ export class TankBattleApp {
     this.root.innerHTML = `
       <div class="editorial-screen">
         <div class="top-bar-accent"></div>
-        <div class="editorial-kicker">开打之前</div>
+        <div class="editorial-kicker">第六期 · 道具与赛制更新</div>
         <div class="editorial-header-row">
           <div>
-            <h1 class="editorial-title">七种道具</h1>
+            <h1 class="editorial-title">十一种道具</h1>
           </div>
-          <div class="ghost-num">07</div>
+          <div class="ghost-num">11</div>
         </div>
 
         <div class="items-grid">
           ${ALL_WEAPON_TYPES.map((w) => {
             const info = WEAPONS[w];
+            const pct = ((WEAPON_SPAWN_WEIGHTS[w] / WEAPON_SPAWN_TOTAL_WEIGHT) * 100).toFixed(1);
             return `
               <div class="item-cell">
                 <div>${weaponIconSvg(w, 58)}</div>
                 <div class="item-meta">
-                  <h3>${info.name}</h3>
+                  <h3>${info.name} <span style="font-size:12px;font-weight:700;color:#8a8e9c;">${pct}%</span></h3>
                   <p>${info.desc}</p>
                 </div>
               </div>
             `;
           }).join('')}
           <div class="item-spawn-note">
-            第 8 秒出现第一个，之后每 12 到 16 秒一个，场上最多 2 个，16 秒不捡就消失。<br/><br/>
-            <strong>注意：</strong>激光、破片、地雷及普通跳弹均可能打到自己；70 秒后进入无限火力阶段。
+            第 8 秒刷首个道具，之后每 12~16 秒刷新，场上最多 2 个，16 秒未捡消失；70 秒进入无限火力，120 秒超时结束。<br/><br/>
+            <strong>计分赛制：</strong>击杀敌人 +1 分，唯一存活 +2 分；超时或同归于尽时击杀照常计分；同分按 <strong>总分 → K/D → 总击杀</strong> 排序。
           </div>
         </div>
 
@@ -912,7 +938,7 @@ export class TankBattleApp {
         ? `${this.totalRounds} 局 · ${fillerCount} 台猎犬专攻所选模型 · ${isAlliedActive ? '所选模型已结盟组队' : '所选模型各自为战'} · 全场子弹互相伤害`
         : this.mode === 'ffa20_royale'
         ? `${this.totalRounds} 局 · ${this.selectedSwarmIds.length} 模型 + ${fillerCount} 台 Laika · ${isAlliedActive ? '所选模型结盟组队（真实流弹）' : '20 台坦克不分敌我混战'}`
-        : `${this.totalRounds} 局 · 最后存活者得 1 分`;
+        : `${this.totalRounds} 局 · 击杀 +1 分 · 唯一存活 +2 分`;
 
     const swarmPickerHtml = isSwarmMode
       ? `
@@ -1037,7 +1063,7 @@ export class TankBattleApp {
         ? '巅峰单挑 · 1v1'
         : this.mode === 'hunt20_swarm'
         ? '友伤开启 · 活到最后'
-        : '最后存活 +1';
+        : '击杀 +1 · 存活 +2';
 
     const showTouch = Boolean(this.activeHumanPlayer && this.showTouchControls);
     const heroPlayer = this.players[0];
@@ -1370,11 +1396,7 @@ export class TankBattleApp {
   }
 
   private renderFinalStats(): void {
-    const rows = Array.from(this.statsMap.values()).sort((a, b) => {
-      if (b.score !== a.score) return b.score - a.score;
-      if (b.kills !== a.kills) return b.kills - a.kills;
-      return a.deaths - b.deaths;
-    });
+    const rows = Array.from(this.statsMap.values()).sort(compareMatchStats);
 
     const formatDuration = (sec: number): string => {
       const m = Math.floor(sec / 60);
@@ -1389,10 +1411,10 @@ export class TankBattleApp {
         <div class="stats-wrap">
           <div class="stats-header">
             <div></div>
-            <div>得分</div>
+            <div>总分</div>
             <div>击杀</div>
             <div>阵亡</div>
-            <div>开火</div>
+            <div>K/D</div>
             <div class="hide-sm">击杀/开火</div>
             <div class="hide-sm">对局用时</div>
           </div>
@@ -1400,6 +1422,7 @@ export class TankBattleApp {
           <div class="stats-scroll">
           ${rows
             .map((r, idx) => {
+              const kd = computeKdRatio(r.kills, r.deaths).toFixed(2);
               const rate = r.shots > 0 ? `${((r.kills / r.shots) * 100).toFixed(1)}%` : '0.0%';
               const icon = r.isBoss ? laikaSvg(32) : tankSvg(r.color, 32);
               const rankHtml = rows.length > 6 ? `<div class="stats-rank">#${idx + 1}</div>` : '';
@@ -1414,7 +1437,7 @@ export class TankBattleApp {
                   <div class="stats-score">${r.score}</div>
                   <div>${r.kills}</div>
                   <div>${r.deaths}</div>
-                  <div>${r.shots}</div>
+                  <div>${kd}</div>
                   <div class="stats-muted hide-sm">${rate}</div>
                   <div class="stats-muted hide-sm">${formatDuration(r.totalTimeSec)}</div>
                 </div>
@@ -1423,7 +1446,7 @@ export class TankBattleApp {
             .join('')}
           </div>
 
-          <div class="stats-footnote">开火 = 发射次数（含特殊武器），击杀不含自杀</div>
+          <div class="stats-footnote">计分：击杀 +1 分 · 唯一存活 +2 分（击杀不含自杀与友伤）· 同分排序：总分 → K/D → 总击杀</div>
         </div>
 
         <div style="display:flex;gap:12px;margin-top:28px;">

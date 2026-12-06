@@ -4,6 +4,7 @@ declare const process: {
 };
 
 import { TankSimulation } from '../src/engine/simulation.ts';
+import { CONTEST_PROFILE, compareMatchStats, computeKdRatio } from '../src/engine/rules.ts';
 import { LaikaBot } from '../src/bots/laika.ts';
 import {
   ALL_BOTS,
@@ -111,6 +112,7 @@ function cmdTournament(args: string[]): void {
       shortName: p.meta.shortName,
       color: p.meta.color,
       score: 0,
+      wins: 0,
       kills: 0,
       deaths: 0,
       shots: 0,
@@ -136,28 +138,35 @@ function cmdTournament(args: string[]): void {
       s.deaths += t.deaths;
       s.shots += t.shots;
       s.totalTimeSec += out.duration;
-      if (out.winnerId === t.id) s.score += 1;
+      s.score += t.kills * CONTEST_PROFILE.scoring.killPoints;
+      if (out.winnerId === t.id) {
+        s.wins = (s.wins ?? 0) + 1;
+        s.score += CONTEST_PROFILE.scoring.survivorBonus;
+      }
     }
 
-    const winner = out.winnerId ? stats.get(out.winnerId)?.shortName ?? out.winnerId : '平局';
+    const winner = out.winnerId
+      ? stats.get(out.winnerId)?.shortName ?? out.winnerId
+      : out.timedOut
+      ? '超时结束'
+      : '同归于尽';
     console.log(`  第 ${String(r + 1).padStart(2)} 局 | ${winner.padEnd(18)} | 用时 ${out.duration.toFixed(1).padStart(5)}s`);
   }
 
-  const ranked = Array.from(stats.values()).sort((a, b) =>
-    b.score !== a.score ? b.score - a.score : b.kills - a.kills
-  );
+  const ranked = Array.from(stats.values()).sort(compareMatchStats);
 
-  console.log('\n==================== 全场数据 ====================');
-  console.log('选手                      | 得分 | 击杀 | 阵亡 | 开火 | 击杀/开火');
-  console.log('--------------------------+------+------+------+------+----------');
+  console.log('\n==================== 全场数据 (第六期计分) ====================');
+  console.log('选手                      | 总分 | 吃鸡 | 击杀 | 阵亡 |  K/D  | 击杀/开火');
+  console.log('--------------------------+------+------+------+------+-------+----------');
   for (const s of ranked) {
+    const kd = computeKdRatio(s.kills, s.deaths).toFixed(2);
     const rate = s.shots > 0 ? `${((s.kills / s.shots) * 100).toFixed(1)}%` : '0.0%';
     console.log(
-      `${s.name.padEnd(25)} | ${String(s.score).padStart(4)} | ${String(s.kills).padStart(4)} | ${String(s.deaths).padStart(4)} | ${String(s.shots).padStart(4)} | ${rate.padStart(8)}`
+      `${s.name.padEnd(25)} | ${String(s.score).padStart(4)} | ${String(s.wins ?? 0).padStart(4)} | ${String(s.kills).padStart(4)} | ${String(s.deaths).padStart(4)} | ${kd.padStart(5)} | ${rate.padStart(8)}`
     );
   }
-  console.log('==================================================');
-  console.log('注：开火 = 发射次数（含特殊武器），击杀不含自杀\n');
+  console.log('===============================================================');
+  console.log('计分：击杀 +1 分 · 唯一存活 +2 分 · 同分排序：总分 -> K/D -> 总击杀\n');
 }
 
 function cmdSwarm(args: string[]): void {

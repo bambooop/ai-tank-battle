@@ -102,7 +102,7 @@ export class Gpt62AstraContestant extends AbstractPlayer {
     this.collecting = false;
     for (const pickup of ctx.pickups) {
       if (!foe || field[this.cell(pickup,map)] * 0.65 > pickup.remaining) continue;
-      const premium = { shield: self.hasShield ? -160 : 290, laser: 230, homing: 215, rapid: 100, triple: 125, frag: 85, mine: 50 }[pickup.type];
+      const premium = ({ shield: self.hasShield ? -160 : 290, laser: 230, homing: 215, rapid: 100, triple: 125, frag: 85, mine: 50 } as Record<string, number>)[pickup.type] ?? 0;
       const cost = metric(pickup) * 1.13 - premium + (foe.range < 160 ? 155 : 0);
       if (cost < best) { best = cost; goal = pickup; this.collecting = true; }
     }

@@ -32,9 +32,14 @@ export type WeaponType =
   | 'laser'
   | 'homing'
   | 'frag'
-  | 'mine';
+  | 'mine'
+  | 'divineShield'
+  | 'camouflage'
+  | 'magnet'
+  | 'railgun';
 
-export type HeldWeaponType = 'laser' | 'homing' | 'frag' | 'mine';
+export type HeldWeaponType = 'laser' | 'homing' | 'frag' | 'mine' | 'railgun';
+export type ChargingWeaponType = 'laser' | 'railgun';
 export type TimedBuffType = 'rapid' | 'triple';
 export type BulletKind = 'normal' | 'homing' | 'frag' | 'shard';
 
@@ -62,6 +67,16 @@ export interface Tank {
   readonly heldWeapon: HeldWeaponType | null;
   readonly heldCharges: number;
   readonly shieldInvuln: number;
+  /** Remaining seconds of Divine Shield absolute invulnerability (independent of single-hit hasShield). */
+  readonly divineShieldRemaining: number;
+  /** Remaining seconds of Camouflage stealth (visible to self/allies; masked as 0 for enemies). */
+  readonly camoRemaining: number;
+  /** Remaining seconds of Magnet bullet-capture field. */
+  readonly magnetRemaining: number;
+  /** Currently charging beam weapon ('laser' | 'railgun') while immobilized, or null. */
+  readonly chargingWeapon: ChargingWeaponType | null;
+  /** Remaining charge-up time in seconds before the locked beam fires. */
+  readonly chargingRemaining: number;
   readonly kills: number;
   readonly deaths: number;
   readonly shots: number;
@@ -70,6 +85,7 @@ export interface Tank {
 export interface BulletObservation {
   readonly id: number;
   readonly ownerId: string;
+  readonly ownerColor: string;
   readonly kind: BulletKind;
   readonly x: number;
   readonly y: number;
@@ -83,6 +99,8 @@ export interface BulletObservation {
   readonly remaining: number;
   readonly bounces: number;
   readonly targetId?: string | null;
+  /** Tank ID currently holding this bullet in a Magnet orbit, or null if free-flying. */
+  readonly capturedBy: string | null;
 }
 
 export interface MineObservation {
@@ -108,10 +126,36 @@ export interface PickupObservation {
   readonly remaining: number;
 }
 
+export interface ChargingBeamObservation {
+  readonly id: number;
+  readonly ownerId: string;
+  readonly kind: ChargingWeaponType;
+  readonly color: string;
+  readonly x: number;
+  readonly y: number;
+  readonly angle: number;
+  readonly points: readonly Point[];
+  readonly radius: number;
+  readonly remaining: number;
+  readonly duration: number;
+}
+
+export interface CamoGhostObservation {
+  readonly tankId: string;
+  readonly color: string;
+  readonly isBoss?: boolean;
+  readonly x: number;
+  readonly y: number;
+  readonly angle: number;
+  readonly remaining: number;
+}
+
 export interface LaserBeamEffect {
   readonly id: number;
   readonly ownerId: string;
+  readonly kind: ChargingWeaponType;
   readonly color: string;
+  readonly radius: number;
   readonly points: readonly Point[];
   readonly age: number;
   readonly duration: number;
@@ -194,23 +238,28 @@ export interface BotContext {
   readonly bullets: readonly BulletObservation[];
   readonly mines: readonly MineObservation[];
   readonly pickups: readonly PickupObservation[];
+  /** Active Laser / Railgun charging warning beams currently locked onto the arena. */
+  readonly chargingBeams: readonly ChargingBeamObservation[];
 }
 
 export type RoundEvent =
-  | { readonly type: 'fire'; readonly tankId: string; readonly kind: BulletKind | 'laser' | 'mine'; readonly x: number; readonly y: number; readonly angle: number }
+  | { readonly type: 'charge_start'; readonly tankId: string; readonly kind: ChargingWeaponType; readonly x: number; readonly y: number; readonly angle: number }
+  | { readonly type: 'fire'; readonly tankId: string; readonly kind: BulletKind | 'laser' | 'railgun' | 'mine'; readonly x: number; readonly y: number; readonly angle: number }
   | { readonly type: 'bounce'; readonly x: number; readonly y: number }
   | { readonly type: 'pickup'; readonly tankId: string; readonly weapon: WeaponType; readonly x: number; readonly y: number }
   | { readonly type: 'shield_break'; readonly tankId: string; readonly x: number; readonly y: number }
+  | { readonly type: 'divine_block'; readonly tankId: string; readonly x: number; readonly y: number }
   | { readonly type: 'frag_explode'; readonly x: number; readonly y: number }
   | { readonly type: 'mine_explode'; readonly x: number; readonly y: number }
   | { readonly type: 'kill'; readonly victimId: string; readonly killerId: string | null; readonly x: number; readonly y: number; readonly color: string }
-  | { readonly type: 'round_end'; readonly winnerId: string | null; readonly isDraw: boolean };
+  | { readonly type: 'round_end'; readonly winnerId: string | null; readonly isDraw: boolean; readonly timedOut?: boolean };
 
 export interface RoundOutcome {
   readonly finished: boolean;
   readonly winnerId: string | null;
   readonly winnerTeam?: string | null;
   readonly isDraw: boolean;
+  readonly timedOut?: boolean;
   readonly duration: number;
 }
 
@@ -232,6 +281,7 @@ export interface ContestantMatchStats {
   readonly isBoss?: boolean;
   readonly isHuman?: boolean;
   score: number;
+  wins?: number;
   kills: number;
   deaths: number;
   shots: number;

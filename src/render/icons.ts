@@ -58,7 +58,7 @@ export function laikaSvg(size = 64): string {
 }
 
 /**
- * 1:1 vector SVG of each of the 7 power-up icons (used in the 07 Power-ups guide and HUD).
+ * 1:1 vector SVG of each of the 11 Episode 6 power-up icons (used in the Power-ups guide and HUD).
  */
 export function weaponIconSvg(type: WeaponType, size = 48): string {
   const color = WEAPONS[type].color;
@@ -115,6 +115,34 @@ export function weaponIconSvg(type: WeaponType, size = 48): string {
         <circle cx="32" cy="37" r="4.5" fill="#e53935"/>
       `;
       break;
+    case 'divineShield':
+      inner = `
+        <path d="M32 14 L47 20 V33 C47 43 40 48.5 32 51 C24 48.5 17 43 17 33 V20 L32 14 Z" fill="${color}"/>
+        <line x1="32" y1="23" x2="32" y2="41" stroke="#ffffff" stroke-width="4.8" stroke-linecap="round"/>
+        <line x1="23" y1="32" x2="41" y2="32" stroke="#ffffff" stroke-width="4.8" stroke-linecap="round"/>
+      `;
+      break;
+    case 'camouflage':
+      inner = `
+        <path d="M14 32 C20 22 26 19 32 19 C38 19 44 22 50 32 C44 42 38 45 32 45 C26 45 20 42 14 32 Z" stroke="${color}" stroke-width="4.5" fill="none" stroke-linejoin="round"/>
+        <circle cx="32" cy="32" r="5.5" fill="${color}"/>
+        <line x1="17" y1="47" x2="47" y2="17" stroke="${color}" stroke-width="4.8" stroke-linecap="round"/>
+      `;
+      break;
+    case 'magnet':
+      inner = `
+        <path d="M21 19 V34 C21 41 25.5 46 32 46 C38.5 46 43 41 43 34 V19" stroke="${color}" stroke-width="7.5" fill="none" stroke-linecap="butt"/>
+        <rect x="17.2" y="15" width="7.6" height="6.5" rx="1.5" fill="#9ca3af"/>
+        <rect x="39.2" y="15" width="7.6" height="6.5" rx="1.5" fill="#9ca3af"/>
+      `;
+      break;
+    case 'railgun':
+      inner = `
+        <line x1="33" y1="15" x2="33" y2="49" stroke="#93c5fd" stroke-width="5" stroke-linecap="round"/>
+        <line x1="14" y1="32" x2="46" y2="32" stroke="${color}" stroke-width="6.5" stroke-linecap="round"/>
+        <path d="M39 22 L50 32 L39 42" stroke="${color}" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+      `;
+      break;
   }
 
   return `
@@ -125,7 +153,7 @@ export function weaponIconSvg(type: WeaponType, size = 48): string {
 }
 
 /**
- * Draw any of the 7 power-up rounded-square badges directly on Canvas at (cx, cy) with side `size`.
+ * Draw any of the 11 power-up rounded-square badges directly on Canvas at (cx, cy) with side `size`.
  */
 export function drawWeaponBadgeCanvas(
   ctx: CanvasRenderingContext2D,
@@ -247,6 +275,78 @@ export function drawWeaponBadgeCanvas(
       ctx.beginPath();
       ctx.arc(32, 37, 4.5, 0, Math.PI * 2);
       ctx.fill();
+      break;
+
+    case 'divineShield':
+      ctx.beginPath();
+      ctx.moveTo(32, 14);
+      ctx.lineTo(47, 20);
+      ctx.lineTo(47, 33);
+      ctx.quadraticCurveTo(47, 45, 32, 51);
+      ctx.quadraticCurveTo(17, 45, 17, 33);
+      ctx.lineTo(17, 20);
+      ctx.closePath();
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 4.8;
+      ctx.beginPath();
+      ctx.moveTo(32, 23);
+      ctx.lineTo(32, 41);
+      ctx.moveTo(23, 32);
+      ctx.lineTo(41, 32);
+      ctx.stroke();
+      break;
+
+    case 'camouflage':
+      ctx.lineWidth = 4.5;
+      ctx.beginPath();
+      ctx.moveTo(14, 32);
+      ctx.quadraticCurveTo(32, 14, 50, 32);
+      ctx.quadraticCurveTo(32, 50, 14, 32);
+      ctx.stroke();
+      ctx.beginPath();
+      ctx.arc(32, 32, 5.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.lineWidth = 4.8;
+      ctx.beginPath();
+      ctx.moveTo(17, 47);
+      ctx.lineTo(47, 17);
+      ctx.stroke();
+      break;
+
+    case 'magnet':
+      ctx.lineWidth = 7.5;
+      ctx.lineCap = 'butt';
+      ctx.beginPath();
+      ctx.moveTo(21, 19);
+      ctx.lineTo(21, 34);
+      ctx.arc(32, 34, 11, Math.PI, 0, true);
+      ctx.lineTo(43, 19);
+      ctx.stroke();
+      ctx.fillStyle = '#9ca3af';
+      ctx.fillRect(17.2, 15, 7.6, 6.2);
+      ctx.fillRect(39.2, 15, 7.6, 6.2);
+      break;
+
+    case 'railgun':
+      ctx.strokeStyle = '#93c5fd';
+      ctx.lineWidth = 5;
+      ctx.beginPath();
+      ctx.moveTo(33, 15);
+      ctx.lineTo(33, 49);
+      ctx.stroke();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 6.5;
+      ctx.beginPath();
+      ctx.moveTo(14, 32);
+      ctx.lineTo(46, 32);
+      ctx.stroke();
+      ctx.lineWidth = 5.2;
+      ctx.beginPath();
+      ctx.moveTo(39, 22);
+      ctx.lineTo(50, 32);
+      ctx.lineTo(39, 42);
+      ctx.stroke();
       break;
   }
 

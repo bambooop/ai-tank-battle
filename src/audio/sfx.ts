@@ -28,8 +28,12 @@ export class SoundEngine {
     if (this.muted || !this.ctx || this.ctx.state !== 'running') return;
     for (const ev of events) {
       switch (ev.type) {
+        case 'charge_start':
+          this.playCharge(ev.kind === 'railgun');
+          break;
         case 'fire':
-          if (ev.kind === 'laser') this.playLaser();
+          if (ev.kind === 'railgun') this.playRailgun();
+          else if (ev.kind === 'laser') this.playLaser();
           else if (ev.kind === 'mine') this.playMinePlace();
           else if (ev.kind === 'homing') this.playHoming();
           else this.playCannon();
@@ -39,6 +43,9 @@ export class SoundEngine {
           break;
         case 'pickup':
           this.playPickup();
+          break;
+        case 'divine_block':
+          this.playDivineBlock();
           break;
         case 'shield_break':
           this.playShieldBreak();
@@ -106,6 +113,54 @@ export class SoundEngine {
     osc.connect(gain).connect(this.ctx.destination);
     osc.start(now);
     osc.stop(now + 0.25);
+  }
+
+  private playCharge(isRailgun: boolean): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const dur = isRailgun ? 0.42 : 0.32;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = isRailgun ? 'sawtooth' : 'sine';
+    osc.frequency.setValueAtTime(isRailgun ? 240 : 420, now);
+    osc.frequency.exponentialRampToValueAtTime(isRailgun ? 1200 : 1100, now + dur);
+    gain.gain.setValueAtTime(0.05, now);
+    gain.gain.exponentialRampToValueAtTime(0.13, now + dur * 0.9);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + dur + 0.02);
+  }
+
+  private playRailgun(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(980, now);
+    osc.frequency.exponentialRampToValueAtTime(65, now + 0.34);
+    gain.gain.setValueAtTime(0.24, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.38);
+    this.playExplosion(0.65);
+  }
+
+  private playDivineBlock(): void {
+    if (!this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(1180, now);
+    osc.frequency.exponentialRampToValueAtTime(880, now + 0.14);
+    gain.gain.setValueAtTime(0.14, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(gain).connect(this.ctx.destination);
+    osc.start(now);
+    osc.stop(now + 0.17);
   }
 
   private playHoming(): void {

@@ -169,10 +169,24 @@ interface ActiveSightSeg {
   readonly isFan: boolean;
 }
 
+interface ActiveChargingSeg {
+  readonly x1: number;
+  readonly y1: number;
+  readonly x2: number;
+  readonly y2: number;
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly radius: number;
+  readonly remaining: number;
+}
+
 interface RolloutCache {
   readonly bSegs: readonly ActiveBulletSeg[];
   readonly frags: readonly ActiveFragBurst[];
   readonly sSegs: readonly ActiveSightSeg[];
+  readonly cSegs: readonly ActiveChargingSeg[];
 }
 
 interface HomingState {
@@ -197,7 +211,7 @@ interface ShotPlan {
   readonly tol: number;
   readonly ray: readonly Point[];
   readonly targetPoint: Point;
-  readonly kind: 'normal' | 'laser' | 'frag';
+  readonly kind: 'normal' | 'laser' | 'frag' | 'railgun';
   readonly targetEnemyId: string;
   readonly isPincer?: boolean;
 }
@@ -327,6 +341,7 @@ const CRISIS_PRIMS: readonly Primitive[] = [
 ];
 
 const HELD_RANK: Record<HeldWeaponType, number> = {
+  railgun: 5,
   laser: 4,
   homing: 3,
   frag: 2,
@@ -334,27 +349,47 @@ const HELD_RANK: Record<HeldWeaponType, number> = {
 };
 
 const DUEL_PICKUP_VAL: Record<WeaponType, number> = {
-  laser: 1.55,
-  shield: 1.32,
-  homing: 1.15,
-  triple: 1.05,
-  rapid: 1.0,
-  frag: 0.86,
+  railgun: 2.35,
+  divineShield: 2.15,
+  laser: 1.75,
+  magnet: 1.65,
+  shield: 1.55,
+  camouflage: 1.45,
+  homing: 1.3,
+  triple: 1.12,
+  rapid: 1.08,
+  frag: 1.05,
   mine: 0.25,
 };
 
 const ROYALE_PICKUP_VAL: Record<WeaponType, number> = {
-  shield: 1.65,
-  laser: 1.48,
-  homing: 1.15,
-  triple: 0.98,
-  frag: 0.9,
-  rapid: 0.85,
+  divineShield: 2.4,
+  railgun: 2.25,
+  magnet: 1.95,
+  shield: 1.85,
+  laser: 1.65,
+  camouflage: 1.6,
+  homing: 1.25,
+  frag: 1.1,
+  triple: 1.02,
+  rapid: 0.92,
   mine: 0.35,
 };
 
 function isHeldWeapon(w: WeaponType): w is HeldWeaponType {
-  return w === 'laser' || w === 'homing' || w === 'frag' || w === 'mine';
+  return w === 'railgun' || w === 'laser' || w === 'homing' || w === 'frag' || w === 'mine';
+}
+
+function isPowerPickup(w: WeaponType): boolean {
+  return (
+    w === 'railgun' ||
+    w === 'divineShield' ||
+    w === 'laser' ||
+    w === 'magnet' ||
+    w === 'shield' ||
+    w === 'camouflage' ||
+    w === 'homing'
+  );
 }
 
 function obbDistFast(px: number, py: number, tx: number, ty: number, cos: number, sin: number): number {
@@ -454,7 +489,7 @@ export class GeminiContestant extends AbstractPlayer {
   private swNy = 0;
 
   // Scratch rollout cache (pre-filtered reachable segments for O(1) inner loop!)
-  private activeCache: RolloutCache = { bSegs: [], frags: [], sSegs: [] };
+  private activeCache: RolloutCache = { bSegs: [], frags: [], sSegs: [], cSegs: [] };
 
   private buildRolloutCache(
     self: Tank,
@@ -475,7 +510,8 @@ export class GeminiContestant extends AbstractPlayer {
       }[];
     }[],
     centerX: number,
-    centerY: number
+    centerY: number,
+    chargingBeams: BotContext['chargingBeams'] = []
   ): RolloutCache {
     const reachB = 162; // tank moves <= 108 * 1.11 = 120px + tankBound(20) + bullet(4) + pad(15)
     const bSegs: ActiveBulletSeg[] = [];
@@ -557,10 +593,45 @@ export class GeminiContestant extends AbstractPlayer {
         });
       }
     }
-    return { bSegs, frags, sSegs };
+    const cSegs: ActiveChargingSeg[] = [];
+    for (let ci = 0; ci < chargingBeams.length; ci++) {
+      const cb = chargingBeams[ci];
+      if (cb.ownerId === self.id && cb.kind === 'railgun') continue;
+      for (let pi = 0; pi < cb.points.length - 1; pi++) {
+        if (cb.ownerId === self.id && pi === 0) continue;
+        const p0 = cb.points[pi];
+        const p1 = cb.points[pi + 1];
+        const minX = p0.x < p1.x ? p0.x : p1.x;
+        const maxX = p0.x > p1.x ? p0.x : p1.x;
+        const minY = p0.y < p1.y ? p0.y : p1.y;
+        const maxY = p0.y > p1.y ? p0.y : p1.y;
+        if (
+          centerX + reachS + cb.radius < minX ||
+          centerX - reachS - cb.radius > maxX ||
+          centerY + reachS + cb.radius < minY ||
+          centerY - reachS - cb.radius > maxY
+        ) {
+          continue;
+        }
+        cSegs.push({
+          x1: p0.x,
+          y1: p0.y,
+          x2: p1.x,
+          y2: p1.y,
+          minX,
+          maxX,
+          minY,
+          maxY,
+          radius: cb.radius,
+          remaining: cb.remaining,
+        });
+      }
+    }
+    return { bSegs, frags, sSegs, cSegs };
   }
   private lastShotTick = -999;
   private lastMineTick = -999;
+  private prevFireSent = false;
   private lastManeuverId = 0;
   private lastThrottle = 1;
   private lastTurn = 0;
@@ -594,6 +665,7 @@ export class GeminiContestant extends AbstractPlayer {
   onRoundStart(): void {
     this.lastShotTick = -999;
     this.lastMineTick = -999;
+    this.prevFireSent = false;
     this.lastManeuverId = 0;
     this.lastThrottle = 1;
     this.lastTurn = 0;
@@ -1118,6 +1190,7 @@ export class GeminiContestant extends AbstractPlayer {
   private emit(th: number, tu: number, fire: boolean, ticks: number, debug: Decision['debug']): Decision {
     this.lastThrottle = th;
     this.lastTurn = tu;
+    this.prevFireSent = fire;
     if (fire || ticks <= 1) return { throttle: th, turn: tu, fire, debug };
     return { segments: [{ ticks, throttle: th, turn: tu, fire: false }], debug };
   }
@@ -1125,6 +1198,15 @@ export class GeminiContestant extends AbstractPlayer {
   decide(ctx: BotContext): Decision {
     const { self, enemies, map } = ctx;
     if (!self.alive) return { throttle: 0, turn: 0, fire: false };
+    if (self.chargingWeapon !== null) {
+      this.prevFireSent = false;
+      return {
+        throttle: 0,
+        turn: 0,
+        fire: false,
+        debug: { mode: `V13_CHARGING_${self.chargingWeapon.toUpperCase()}` },
+      };
+    }
     this.ensureMapPrecomp(map);
 
     const isSwarm = enemies.length >= 5;
@@ -1137,25 +1219,25 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    // 1) Coupled closed-loop enemy Homing tracker + Spatiotemporal Bullet Oracle + Sightlines
+    // 1) Coupled closed-loop enemy Homing tracker + Spatiotemporal Bullet Oracle + Sightlines + Charging Beams
     this.selectCoupledHomings(ctx);
     const oracles = this.buildBulletOracles(ctx);
     const hazards = this.buildSightHazards(ctx);
-    this.activeCache = this.buildRolloutCache(self, oracles, hazards, self.x, self.y);
+    this.activeCache = this.buildRolloutCache(self, oracles, hazards, self.x, self.y, ctx.chargingBeams);
 
     // 2) Victory grace survival (enemies === 0): 120Hz pure survival so we never trade a win!
     if (enemies.length === 0) {
       let best = this.evalBase(ctx, oracles, [], null, null, true, true);
       best = this.resolveCrisis(ctx, oracles, [], null, null, true, best);
       this.lastManeuverId = best.id;
-      const vCommit = best.lethal > 0 || this.activeBeam !== null ? 1 : best.total > 4 ? 2 : 3;
+      const vCommit = best.lethal > 0 || this.activeBeam !== null || ctx.chargingBeams.length > 0 ? 1 : best.total > 4 ? 2 : 3;
       return this.emit(best.th, best.tu, false, vCommit, {
-        mode: best.total > 0 ? 'V12_VICTORY_DODGE' : 'V12_VICTORY',
+        mode: best.total > 0 ? 'V13_VICTORY_DODGE' : 'V13_VICTORY',
         evadeVector: best.total > 0 ? { from: self, to: best.endPose } : undefined,
       });
     }
 
-    // 3) Strategic Goal (Sun Tzu Macro: Pickup Mastery + Denial, 4-Way Flanking, 1v1 Pressure, Swarm Voronoi Flow)
+    // 3) Strategic Goal (Sun Tzu Macro + Episode 6 Strong Pickup Priority)
     const goal = this.selectGoal(ctx, myCell, myIdx);
 
     // Track stall (doorway / swarm corner unstick)
@@ -1172,8 +1254,21 @@ export class GeminiContestant extends AbstractPlayer {
     }
 
     // 4) Firing Opportunity Solver (computed BEFORE unified rollouts so dodging & aiming are ONE brain!)
+    // Episode 6 Critical Rule: While our own live Frag is flying, ANY rising-edge fire:true immediately detonates it!
+    const ownFrag = ctx.bullets.find(
+      (b) =>
+        b.kind === 'frag' &&
+        b.ownerId === self.id &&
+        b.capturedBy === null &&
+        b.age >= WEAPONS.frag.manualDetonateMinAge
+    );
+    const anyOwnFrag =
+      ownFrag !== undefined ||
+      ctx.bullets.some((b) => b.kind === 'frag' && b.ownerId === self.id && b.capturedBy === null);
     const canFire =
-      self.fireCooldown <= 0 && (self.heldWeapon !== null || self.ammo > 0 || ctx.unlimitedAmmo);
+      !anyOwnFrag &&
+      self.fireCooldown <= 0 &&
+      (self.heldWeapon !== null || self.ammo > 0 || ctx.unlimitedAmmo);
     const nonBallistic = self.heldWeapon === 'homing' || self.heldWeapon === 'mine';
 
     let shot: ShotPlan | null = null;
@@ -1181,6 +1276,7 @@ export class GeminiContestant extends AbstractPlayer {
       const prev = this.cachedShot.shot;
       const nearAlign = prev !== null && Math.abs(angleDiff(self.angle, prev.angle)) < 0.14;
       const needFresh =
+        self.heldWeapon === 'railgun' ||
         self.heldWeapon === 'laser' ||
         self.heldWeapon === 'frag' ||
         nearAlign ||
@@ -1198,8 +1294,64 @@ export class GeminiContestant extends AbstractPlayer {
     best = this.resolveCrisis(ctx, oracles, hazards, goal, shot, false, best);
     this.lastManeuverId = best.id;
 
+    // 5.5) Episode 6 Frag Rising-Edge Remote Airburst Detonation!
+    if (ownFrag) {
+      const dSelf = distance(self, ownFrag);
+      const selfWallShielded =
+        dSelf >= 75 &&
+        this.sweepWallFast(
+          ownFrag.x,
+          ownFrag.y,
+          (self.x - ownFrag.x) / Math.max(1, dSelf),
+          (self.y - ownFrag.y) / Math.max(1, dSelf),
+          dSelf,
+          WEAPONS.frag.shardRadius,
+          map
+        ).hit;
+      const selfSafe = self.divineShieldRemaining > 0.5 || selfWallShielded || dSelf >= 235;
+      if (selfSafe) {
+        let hitCount = 0;
+        let minEnemyD = Infinity;
+        for (const e of enemies) {
+          const de = distance(ownFrag, e);
+          if (de < 130) {
+            const blocked = this.sweepWallFast(
+              ownFrag.x,
+              ownFrag.y,
+              (e.x - ownFrag.x) / Math.max(1, de),
+              (e.y - ownFrag.y) / Math.max(1, de),
+              de,
+              WEAPONS.frag.shardRadius,
+              map
+            ).hit;
+            if (!blocked) {
+              hitCount++;
+              if (de < minEnemyD) minEnemyD = de;
+            }
+          }
+        }
+        if (minEnemyD <= 110 || hitCount >= 2) {
+          if (!this.prevFireSent) {
+            return this.emit(best.th, best.tu, true, 1, {
+              mode: 'V13_FRAG_AIRBURST',
+              targetPoint: { x: ownFrag.x, y: ownFrag.y },
+            });
+          }
+          // Release fire for 1 tick so rising edge triggers on next tick!
+          return this.emit(best.th, best.tu, false, 1, { mode: 'V13_FRAG_PRIME' });
+        }
+      }
+    }
+
+    // Camouflage Discipline: don't break stealth early for a low-value potshot!
+    const holdFireForCamo =
+      self.camoRemaining > 0.45 &&
+      self.heldWeapon !== 'railgun' &&
+      self.heldWeapon !== 'laser' &&
+      (!shot || shot.bounces >= 1 || shot.dist > 210);
+
     // 6) Non-ballistic Held Weapons (Homing & Mine)
-    if (self.heldWeapon === 'homing' && canFire) {
+    if (self.heldWeapon === 'homing' && canFire && !holdFireForCamo) {
       const post = this.predictPostStepPose(self, best.th, best.tu, map);
       const cosP = Math.cos(post.angle);
       const sinP = Math.sin(post.angle);
@@ -1260,7 +1412,7 @@ export class GeminiContestant extends AbstractPlayer {
     const minShotGap =
       self.activeBuff === 'rapid'
         ? 9
-        : self.heldWeapon === 'laser'
+        : self.heldWeapon === 'laser' || self.heldWeapon === 'railgun'
         ? 1
         : isSwarm
         ? self.ammo >= 3 || ctx.unlimitedAmmo
@@ -1270,14 +1422,28 @@ export class GeminiContestant extends AbstractPlayer {
         ? 16
         : 26;
 
-    if (!nonBallistic && canFire && ctx.tick - this.lastShotTick >= minShotGap) {
+    if (!nonBallistic && canFire && !holdFireForCamo && ctx.tick - this.lastShotTick >= minShotGap) {
       const post = this.predictPostStepPose(self, best.th, best.tu, map);
-      if (self.heldWeapon === 'laser') {
-        const exactL = this.verifyExactLaser(ctx, post);
-        if (exactL) {
+      if (self.heldWeapon === 'railgun') {
+        if (
+          shot &&
+          shot.kind === 'railgun' &&
+          Math.abs(angleDiff(post.angle, shot.angle)) <= shot.tol &&
+          this.canSurviveCharge(ctx, post, WEAPONS.railgun.chargeTime, oracles)
+        ) {
           this.lastShotTick = ctx.tick;
           return this.emit(best.th, best.tu, true, 1, {
-            mode: `V12_LASER_B${exactL.bounces}`,
+            mode: 'V13_RAILGUN',
+            aimRays: [shot.ray],
+            targetPoint: shot.targetPoint,
+          });
+        }
+      } else if (self.heldWeapon === 'laser') {
+        const exactL = this.verifyExactLaser(ctx, post);
+        if (exactL && this.canSurviveCharge(ctx, post, WEAPONS.laser.chargeTime, oracles)) {
+          this.lastShotTick = ctx.tick;
+          return this.emit(best.th, best.tu, true, 1, {
+            mode: `V13_LASER_B${exactL.bounces}`,
             aimRays: [exactL.ray],
             targetPoint: exactL.targetPoint,
           });
@@ -1322,14 +1488,16 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    // 8) True 120Hz Responsive Execution (1 tick in combat/aim/close-pickup, 2-3 ticks calm cruise!)
-    const enemyHasLaser = enemies.some((e) => e.heldWeapon === 'laser');
-    const nearPickup = goal.targetPickup !== null && distance(self, goal.targetPickup) < 110;
+    // 8) True 120Hz Responsive Execution (1 tick in combat/aim/charging/frag/close-pickup, 2-3 ticks calm cruise!)
+    const enemyHasBeam = enemies.some((e) => e.heldWeapon === 'laser' || e.heldWeapon === 'railgun');
+    const nearPickup = goal.targetPickup !== null && distance(self, goal.targetPickup) < 125;
     const commitTicks =
       best.lethal > 0 ||
       best.isAim ||
       best.total > 4 ||
-      enemyHasLaser ||
+      enemyHasBeam ||
+      ctx.chargingBeams.length > 0 ||
+      ownFrag !== undefined ||
       this.activeBeam !== null ||
       this.coupledHomings.length > 0 ||
       nearPickup
@@ -1340,11 +1508,13 @@ export class GeminiContestant extends AbstractPlayer {
 
     return this.emit(best.th, best.tu, false, commitTicks, {
       mode: best.isAim
-        ? shot?.kind === 'laser'
-          ? `V12_AIM_LASER`
-          : `V12_AIM_B${shot?.bounces ?? 0}`
+        ? shot?.kind === 'railgun'
+          ? 'V13_AIM_RAILGUN'
+          : shot?.kind === 'laser'
+          ? 'V13_AIM_LASER'
+          : `V13_AIM_B${shot?.bounces ?? 0}`
         : best.total > 5
-        ? 'V12_EVADE'
+        ? 'V13_EVADE'
         : goal.mode,
       evadeVector: best.total > 5 ? { from: self, to: best.endPose } : undefined,
       pathPoints: goal.pathPoints,
@@ -1357,7 +1527,13 @@ export class GeminiContestant extends AbstractPlayer {
     this.coupledHomingIds.clear();
     const out: HomingState[] = [];
     const { self, bullets, tanks, map } = ctx;
+    // Episode 6: Homing missiles cannot lock onto us while Camouflage is active!
+    if (self.camoRemaining > 0.25) {
+      this.coupledHomings = out;
+      return;
+    }
     for (const b of bullets) {
+      if (b.capturedBy !== null) continue;
       if (b.kind !== 'homing') continue;
       if (b.ownerId === self.id) continue;
       if (b.remaining <= 0.02 || distance(self, b) > 540) continue;
@@ -1491,6 +1667,16 @@ export class GeminiContestant extends AbstractPlayer {
     for (let i = 0; i < bullets.length; i++) {
       const b = bullets[i];
       if (this.coupledHomingIds.has(b.id)) continue;
+      // Episode 6 Magnet: our own captured orbiting bullets cannot harm us!
+      if (b.capturedBy === self.id) continue;
+      // If our Magnet is active and an incoming bullet is right in capture range with clear LOS, it will be absorbed safely!
+      if (self.magnetRemaining > 0.45) {
+        const dm = distance(self, b);
+        if (dm <= WEAPONS.magnet.radius + 10) {
+          const blocked = dm > 2 && this.sweepWallFast(self.x, self.y, (b.x - self.x) / dm, (b.y - self.y) / dm, dm, b.radius, map).hit;
+          if (!blocked) continue;
+        }
+      }
       const look = Math.min(2.1, b.remaining);
       if (look <= 0.01) continue;
       const d = distance(self, b);
@@ -1695,34 +1881,35 @@ export class GeminiContestant extends AbstractPlayer {
     const { self, enemies, bullets } = ctx;
     if (mySteps < 0 || mySteps * 0.65 > p.remaining - 0.4) return -1;
 
-    // Never overwrite a superior heldWeapon (Laser > Homing > Frag > Mine)
+    // Never overwrite a superior heldWeapon (Railgun > Laser > Homing > Frag > Mine)
     if (isHeldWeapon(p.type) && self.heldWeapon) {
       if (HELD_RANK[p.type] <= HELD_RANK[self.heldWeapon]) return -1;
     }
 
-    // Independent shield & timed-buff slots: shield denial if enemy is racing right onto it!
+    // Independent shield & Episode 6 status slots: shield denial if enemy is racing right onto it!
     const isShieldDeny = p.type === 'shield' && self.hasShield && enemyMinSteps <= 4 && mySteps <= enemyMinSteps;
     if (p.type === 'shield' && self.hasShield && !isShieldDeny) return -1;
 
     const table = enemies.length >= 2 ? ROYALE_PICKUP_VAL : DUEL_PICKUP_VAL;
-    let val = isShieldDeny ? 0.65 : table[p.type];
+    let val = isShieldDeny ? 0.72 : table[p.type];
     if (val <= 0) return -1;
 
-    // Already within 1-2 steps? Commit hard so we NEVER hesitate/stop right in front of a pickup!
-    if (mySteps <= 1) val *= 1.65;
-    else if (mySteps === 2) val *= 1.25;
+    const powerItem = isPowerPickup(p.type);
+    const superItem = p.type === 'railgun' || p.type === 'divineShield' || p.type === 'laser' || p.type === 'magnet';
 
-    // Voronoi Denial Bonus: beating the enemy to Laser / Shield / Homing swings the entire round!
-    // Sun Tzu Trap Guard: NEVER run straight into an enemy who beats us to a Laser pickup!
-    if (p.type === 'laser' && mySteps > enemyMinSteps) {
+    // Already within 1-2 steps? Commit hard so we NEVER hesitate/stop right in front of a pickup!
+    if (mySteps <= 1) val *= superItem ? 2.1 : 1.75;
+    else if (mySteps === 2) val *= superItem ? 1.55 : 1.32;
+
+    // Voronoi Denial Bonus: beating the enemy to strong Episode 6 pickups swings the entire round!
+    if ((p.type === 'laser' || p.type === 'railgun') && mySteps > enemyMinSteps + 1) {
       return -1;
     }
-    const highValue = p.type === 'laser' || p.type === 'shield' || p.type === 'homing';
-    if (highValue && enemyMinSteps <= 6 && mySteps <= enemyMinSteps) {
-      val *= 1.45;
+    if (powerItem && enemyMinSteps <= 7 && mySteps <= enemyMinSteps) {
+      val *= superItem ? 1.75 : 1.5;
     } else if (mySteps > enemyMinSteps + 2) {
       // Enemy will clearly beat us there — don't run into their trap!
-      val *= 0.42;
+      val *= superItem ? 0.52 : 0.4;
     }
 
     let closeEnemies = 0;
@@ -1731,20 +1918,28 @@ export class GeminiContestant extends AbstractPlayer {
     }
     let hotBullets = 0;
     for (const b of bullets) {
+      if (b.capturedBy === self.id) continue;
       if (distance(b, p) < 95) hotBullets++;
     }
 
-    if (enemies.length >= 2 && mySteps > 1 && (closeEnemies >= 2 || hotBullets >= (highValue ? 12 : 8))) {
+    if (
+      enemies.length >= 2 &&
+      mySteps > 1 &&
+      self.divineShieldRemaining < 0.8 &&
+      (closeEnemies >= (superItem ? 3 : 2) || hotBullets >= (superItem ? 15 : powerItem ? 12 : 8))
+    ) {
       return -1;
     }
 
-    // Skip pickups sitting right on top of a live mine!
-    for (const m of ctx.mines) {
-      if (Math.hypot(m.x - p.x, m.y - p.y) < m.blastRadius + 16) return -1;
+    // Skip pickups sitting right on top of a live mine (unless Divine Shield active)!
+    if (self.divineShieldRemaining < 0.6) {
+      for (const m of ctx.mines) {
+        if (Math.hypot(m.x - p.x, m.y - p.y) < m.blastRadius + 16) return -1;
+      }
     }
 
-    const heatPen = 1 / (1 + closeEnemies * 0.42 + hotBullets * 0.1);
-    return (val * heatPen * 22) / (mySteps + 1.0);
+    const heatPen = self.divineShieldRemaining > 0.7 ? 1 : 1 / (1 + closeEnemies * 0.38 + hotBullets * 0.09);
+    return (val * heatPen * (superItem ? 28 : 23)) / (mySteps + 0.9);
   }
 
   private selectGoal(ctx: BotContext, myCell: GridCell, myIdx: number): GoalPlan {
@@ -1785,7 +1980,7 @@ export class GeminiContestant extends AbstractPlayer {
         if (es >= 0 && es < eMin) eMin = es;
       }
       const sc = this.scorePickup(ctx, p, mySt, eMin);
-      const thresh = enemies.length >= 2 ? 1.5 : 1.15;
+      const thresh = isPowerPickup(p.type) ? (enemies.length >= 2 ? 1.05 : 0.85) : enemies.length >= 2 ? 1.45 : 1.1;
       if (sc > thresh && (!bestP || sc > bestP.score)) {
         bestP = { p, cell: pc, field: bfsDistanceField(pc, map), score: sc };
       }
@@ -1823,7 +2018,11 @@ export class GeminiContestant extends AbstractPlayer {
       mode = 'V12_HOMING_CORNER';
       targetCell = bestC;
       distField = bfsDistanceField(bestC, map);
-    } else if (laserHolder && (!bestP || (bestP.p.type !== 'shield' && bestP.p.type !== 'laser') || myField[bestP.cell.row * map.cols + bestP.cell.col] > 2)) {
+    } else if (
+      laserHolder &&
+      self.divineShieldRemaining < 0.5 &&
+      (!bestP || !isPowerPickup(bestP.p.type) || myField[bestP.cell.row * map.cols + bestP.cell.col] > 3)
+    ) {
       // Sun Tzu Anti-Laser Cover: keep moving behind a solid wall out of direct laser sightline (st >= 1 so NEVER freeze at spd=0!)
       let bestC = myCell;
       let bestSc = -1e9;
@@ -2220,7 +2419,18 @@ export class GeminiContestant extends AbstractPlayer {
       if (plan.safeCost[pIdx] > 32 || plan.enemyBfs[pIdx] <= 1 || plan.bulletHeat[pIdx] > 5) continue;
       const base = this.scorePickup(ctx, p, mySt, plan.enemyBfs[pIdx]);
       if (base <= 0) continue;
-      const mult = p.type === 'shield' ? 2.4 : p.type === 'laser' ? 1.8 : p.type === 'mine' ? 1.7 : 1.3;
+      const mult =
+        p.type === 'divineShield'
+          ? 3.0
+          : p.type === 'railgun'
+          ? 2.8
+          : p.type === 'shield' || p.type === 'magnet'
+          ? 2.45
+          : p.type === 'laser' || p.type === 'camouflage'
+          ? 2.0
+          : p.type === 'mine'
+          ? 1.7
+          : 1.35;
       const sc = (base * mult) / (1 + plan.safeCost[pIdx] * 0.05);
       if (sc > 1.2 && (!bestP || sc > bestP.sc)) bestP = { p, cell: pc, sc };
     }
@@ -2287,7 +2497,7 @@ export class GeminiContestant extends AbstractPlayer {
     const isSwarm = goal.isSwarm;
     const err = angleDiff(self.angle, shot.angle);
     const snapLimit =
-      shot.kind === 'laser' || (isSwarm && shot.kind === 'frag')
+      shot.kind === 'railgun' || shot.kind === 'laser' || (isSwarm && shot.kind === 'frag')
         ? Math.PI
         : isSwarm
         ? shot.bounces === 0 && shot.dist < 220
@@ -2359,32 +2569,36 @@ export class GeminiContestant extends AbstractPlayer {
 
     if (!bestAim) return best;
 
-    // Don't sacrifice an imminent pickup grab (within 1.5 cells) for a routine long-range potshot!
+    // Don't sacrifice a close strong pickup grab for a routine long-range potshot!
     const grabbingClosePickup =
       goal.targetPickup !== null &&
+      shot.kind !== 'railgun' &&
       shot.kind !== 'laser' &&
-      distance(self, goal.targetPickup) < 110 &&
-      shot.dist > 180;
+      distance(self, goal.targetPickup) < (isPowerPickup(goal.targetPickup.type) ? 145 : 110) &&
+      shot.dist > 175;
     if (grabbingClosePickup) return best;
 
     const isRoyale = enemies.length >= 2 && !isSwarm;
     const swarmOk =
       !isSwarm ||
+      shot.kind === 'railgun' ||
       shot.kind === 'laser' ||
       shot.kind === 'frag' ||
       (bestAim.total <= best.total + 8 && ((shot.bounces === 0 && shot.dist < 220) || bestAim.score >= best.score - 140));
 
-    // Strictly take the aim maneuver ONLY when lethal === 0 (or laser instant-kill)!
+    // Strictly take the aim maneuver ONLY when lethal === 0 (or laser/railgun instant-kill)!
     const safeAim =
       swarmOk &&
       (bestAim.lethal === 0 ||
-        (shot.kind === 'laser' && bestAim.lethal <= best.lethal + 2) ||
+        ((shot.kind === 'laser' || shot.kind === 'railgun') && bestAim.lethal <= best.lethal + 2) ||
         (isSwarm && best.lethal > 0 && bestAim.lethal <= best.lethal && Math.abs(err) <= 0.35));
 
     if (safeAim) {
       // Unified comparison: kill value beats routine waypoint-chasing while bullet danger STILL dominates!
       const killVal =
-        shot.kind === 'laser'
+        shot.kind === 'railgun'
+          ? 1250
+          : shot.kind === 'laser'
           ? isSwarm
             ? 900
             : 1100
@@ -2543,6 +2757,8 @@ export class GeminiContestant extends AbstractPlayer {
     const fLen = frags.length;
     const sSegs = cache.sSegs;
     const sLen = sSegs.length;
+    const cSegs = cache.cSegs;
+    const cLen = cSegs.length;
     const mLen = mines.length;
     const nearEnemies: Tank[] = [];
     for (let i = 0; i < enemies.length; i++) {
@@ -2610,8 +2826,37 @@ export class GeminiContestant extends AbstractPlayer {
       const tMinY = prevY < st.y ? prevY : st.y;
       const tMaxY = prevY > st.y ? prevY : st.y;
 
+      // Episode 6 Divine Shield: while absolute invulnerability covers tNow, skip damage penalties!
+      const divineCovered = self.divineShieldRemaining > tNow + 0.12;
+
+      // 0) Episode 6 Charging Laser / Railgun Warning Beam Avoidance (top-priority lethal threat!)
+      if (!divineCovered && cLen > 0) {
+        for (let ci = 0; ci < cLen; ci++) {
+          const cs = cSegs[ci];
+          if (tNow < cs.remaining - 0.16 && s > 0) continue;
+          if (st.tPrev > cs.remaining + 0.08) continue;
+          const pad = TANK_BOUND_RADIUS + cs.radius + 10;
+          if (st.x + pad < cs.minX || st.x - pad > cs.maxX || st.y + pad < cs.minY || st.y - pad > cs.maxY) {
+            continue;
+          }
+          const cp = closestPointOnSegment(st.x, st.y, cs.x1, cs.y1, cs.x2, cs.y2);
+          const gap = obbDistFast(cp.x, cp.y, st.x, st.y, cosE, sinE) - cs.radius;
+          if (gap <= 6.5) {
+            const pen = 560 / (cs.remaining + 0.06);
+            st.direct += pen;
+            st.total += pen;
+            st.lethal += pen;
+          } else if (gap < 18) {
+            const frac = (18 - gap) / 11.5;
+            const pen = (95 * frac * frac) / (cs.remaining + 0.12);
+            st.graze += pen;
+            st.total += pen;
+          }
+        }
+      }
+
       // 1) Flat Pre-Filtered Synchronized ±20ms-Padded Continuous Collision Oracle (zero-alloc, ~10x fewer iterations!)
-      for (let si = 0; si < bLen; si++) {
+      for (let si = 0; !divineCovered && si < bLen; si++) {
         const seg = bSegs[si];
         if (seg.minSelfT >= 0 && tNow < seg.minSelfT) continue;
         const ta = seg.t0 > st.tPrev - 0.02 ? seg.t0 : st.tPrev - 0.02;
@@ -2687,7 +2932,7 @@ export class GeminiContestant extends AbstractPlayer {
         }
       }
 
-      for (let fi = 0; fi < fLen; fi++) {
+      for (let fi = 0; !divineCovered && fi < fLen; fi++) {
         const fb = frags[fi];
         if (tNow >= fb.t - 0.18) {
           const df = Math.hypot(st.x - fb.x, st.y - fb.y);
@@ -2704,7 +2949,7 @@ export class GeminiContestant extends AbstractPlayer {
       }
 
       // 1b) Coupled closed-loop enemy Homing missile pursuit
-      if (st.homings && st.homings.length > 0) {
+      if (!divineCovered && st.homings && st.homings.length > 0) {
         const midX = (prevX + st.x) * 0.5;
         const midY = (prevY + st.y) * 0.5;
         const midAng = wrapAngle(prevAng + dAng * 0.5);
@@ -2794,7 +3039,7 @@ export class GeminiContestant extends AbstractPlayer {
       }
 
       // 2) Mines (strict blast + trigger avoidance, aware 0.28s before arming!)
-      for (let mi = 0; mi < mLen; mi++) {
+      for (let mi = 0; !divineCovered && mi < mLen; mi++) {
         const m = mines[mi];
         if (!m.armed && m.armRemaining > tNow + 0.28) continue;
         const dm = Math.hypot(st.x - m.x, st.y - m.y);
@@ -2919,19 +3164,22 @@ export class GeminiContestant extends AbstractPlayer {
         bfsProg * (isSwarm ? 1.7 : 1.0) +
         align * (isSwarm ? 1.5 : 1.0);
 
-      // Explicit pickup sweep-through reward (eliminates stopping in front of pickups!)
+      // Explicit pickup sweep-through reward (stronger for Episode 6 power pickups — zero hesitation!)
       if (st.grabbedTargetPickup) {
-        goalScore += 135;
+        goalScore += goal.targetPickup && isPowerPickup(goal.targetPickup.type) ? 195 : 140;
       }
 
       // Unified Run-and-Gun tiebreaker: while moving/dodging safely, prefer angles facing our firing solution!
       if (shot && st.lethal === 0 && !isSwarm) {
         const aimCos = Math.cos(angleDiff(angle, shot.angle));
-        goalScore += aimCos * (shot.kind === 'laser' ? 36 : 18);
+        goalScore += aimCos * (shot.kind === 'railgun' || shot.kind === 'laser' ? 40 : 18);
       }
 
       const dEnemy = Math.hypot(x - goal.nearestEnemy.x, y - goal.nearestEnemy.y);
-      if (goal.preferStandoff) {
+      if (self.divineShieldRemaining > 0.5 && !goal.targetPickup) {
+        // Divine Shield 3s god-mode: press straight in for point-blank kill!
+        goalScore -= Math.abs(dEnemy - 85) * 0.34;
+      } else if (goal.preferStandoff) {
         const ideal = enemies.length >= 2 ? 290 : 210;
         goalScore -= Math.abs(dEnemy - ideal) * 0.16;
       } else if (self.hasShield && enemies.length === 1 && !goal.targetPickup) {
@@ -3293,8 +3541,61 @@ export class GeminiContestant extends AbstractPlayer {
 
   private findBestShot(ctx: BotContext): ShotPlan | null {
     const { self, enemies, bullets, pickups, map } = ctx;
+    const isRailgun = self.heldWeapon === 'railgun';
     const isLaser = self.heldWeapon === 'laser';
     const isFrag = self.heldWeapon === 'frag';
+
+    // Episode 6 Railgun Solver: full-map wall-piercing 4x-width beam with 0.45s lead & multi-kill collateral optimization!
+    if (isRailgun) {
+      const tracks = enemies.map((e) => ({
+        e,
+        pred: this.sampleTrack(this.buildEnemyTrack(e, map), WEAPONS.railgun.chargeTime * 0.72),
+      }));
+      const candAngles: number[] = [];
+      for (const { e, pred } of tracks) {
+        candAngles.push(bearing(self, pred));
+        candAngles.push(bearing(self, e));
+      }
+      let bestRail: ShotPlan | null = null;
+      for (const ang of candAngles) {
+        const dir = { x: Math.cos(ang), y: Math.sin(ang) };
+        let hitCount = 0;
+        let closestD = Infinity;
+        let primaryE: Tank | null = null;
+        let primaryPt: Point | null = null;
+        let bonus = 0;
+        for (const { e, pred } of tracks) {
+          const h = sweepTank(self, dir, 1500, WEAPONS.railgun.radius * 0.92, pred);
+          if (h.hit) {
+            hitCount++;
+            if (e.chargingWeapon !== null) bonus += 240; // Immobilized charging enemy is a guaranteed kill!
+            if (h.dist < closestD) {
+              closestD = h.dist;
+              primaryE = e;
+              primaryPt = h.point;
+            }
+          }
+        }
+        if (!primaryE || !primaryPt) continue;
+        const turnCost = Math.abs(angleDiff(self.angle, ang));
+        const sc = 1800 + (hitCount - 1) * 700 + bonus - closestD * 0.16 - turnCost * 165;
+        if (!bestRail || sc > bestRail.score) {
+          bestRail = {
+            angle: ang,
+            bounces: 0,
+            dist: closestD,
+            score: sc,
+            tol: 0.042,
+            ray: [{ x: self.x, y: self.y }, primaryPt],
+            targetPoint: primaryPt,
+            kind: 'railgun',
+            targetEnemyId: primaryE.id,
+          };
+        }
+      }
+      return bestRail;
+    }
+
     const isTriple = self.activeBuff === 'triple';
     const isRapid = self.activeBuff === 'rapid';
     const isSwarm = enemies.length >= 5;
@@ -3302,7 +3603,7 @@ export class GeminiContestant extends AbstractPlayer {
     const maxRange = isLaser
       ? 3000
       : isFrag
-      ? WEAPONS.frag.speed * WEAPONS.frag.fuse
+      ? Math.min(460, WEAPONS.frag.speed * WEAPONS.frag.fuse)
       : self.ammo <= 2 && !ctx.unlimitedAmmo
       ? 430
       : isSwarm
@@ -3483,33 +3784,74 @@ export class GeminiContestant extends AbstractPlayer {
       const oy0 = isLaser ? self.y : self.y + sinA * MUZZLE_OFFSET;
 
       if (isFrag) {
+        // Episode 6 Remote-Detonation Frag Solver: sample points along the 3s bounce path for optimal airburst!
         const trace = this.traceBouncesFast(ox0, oy0, ang, maxBounces, maxRange, projRad, map);
-        const burst = trace.points[trace.points.length - 1];
-        const dS = distance(burst, self);
-        if (dS < 118) continue;
-        this.sweepWallInto(burst.x, burst.y, (self.x - burst.x) / dS, (self.y - burst.y) / dS, dS, WEAPONS.frag.shardRadius, map);
-        if (!this.swHit && dS < 235) continue;
+        let bestAirburst: Point | null = null;
         let hitE: Tank | null = null;
         let bestD = Infinity;
         let cluster = 0;
-        for (const tr of tracks) {
-          const pe = this.sampleTrack(tr, 0.72);
-          const de = distance(burst, pe);
-          if (de < 130) {
-            this.sweepWallInto(burst.x, burst.y, (pe.x - burst.x) / Math.max(1, de), (pe.y - burst.y) / Math.max(1, de), de, WEAPONS.frag.shardRadius, map);
-            if (!this.swHit) {
-              cluster++;
-              if (de < bestD) {
-                bestD = de;
-                hitE = tr.enemy;
+        let bestTravel = trace.totalDist;
+
+        let segStartDist = 0;
+        for (const seg of trace.segments) {
+          const steps = Math.max(1, Math.min(4, Math.ceil(seg.dist / 55)));
+          for (let si = 1; si <= steps; si++) {
+            const frac = si / steps;
+            const bx = seg.from.x + seg.dir.x * seg.dist * frac;
+            const by = seg.from.y + seg.dir.y * seg.dist * frac;
+            const travelD = segStartDist + seg.dist * frac;
+            const dS = Math.hypot(bx - self.x, by - self.y);
+            if (dS < 125) continue;
+            this.sweepWallInto(bx, by, (self.x - bx) / dS, (self.y - by) / dS, dS, WEAPONS.frag.shardRadius, map);
+            if (!this.swHit && dS < 235) continue;
+
+            const eta = Math.min(1.8, travelD / WEAPONS.frag.speed);
+            let localCluster = 0;
+            let localBestD = Infinity;
+            let localHitE: Tank | null = null;
+            for (const tr of tracks) {
+              const pe = this.sampleTrack(tr, eta * 0.65);
+              const de = Math.hypot(bx - pe.x, by - pe.y);
+              if (de < 115) {
+                this.sweepWallInto(bx, by, (pe.x - bx) / Math.max(1, de), (pe.y - by) / Math.max(1, de), de, WEAPONS.frag.shardRadius, map);
+                if (!this.swHit) {
+                  localCluster++;
+                  if (de < localBestD) {
+                    localBestD = de;
+                    localHitE = tr.enemy;
+                  }
+                }
               }
             }
+            if (localHitE && (localCluster > cluster || (localCluster === cluster && localBestD < bestD))) {
+              cluster = localCluster;
+              bestD = localBestD;
+              hitE = localHitE;
+              bestAirburst = { x: bx, y: by };
+              bestTravel = travelD;
+            }
           }
+          segStartDist += seg.dist;
         }
-        if (hitE) {
-          const score = 1200 + (isSwarm ? (cluster - 1) * 280 : 0) - bestD * 3.2 - Math.abs(angleDiff(self.angle, ang)) * 120;
+        if (hitE && bestAirburst) {
+          const score =
+            1260 +
+            (cluster - 1) * 320 -
+            bestD * 3.0 -
+            bestTravel * 0.35 -
+            Math.abs(angleDiff(self.angle, ang)) * 120;
           if (!best || score > best.score) {
-            best = { angle: ang, bounces: trace.bounces, dist: trace.totalDist, score, tol: 0.1, ray: trace.points, targetPoint: burst, kind: 'frag', targetEnemyId: hitE.id };
+            best = {
+              angle: ang,
+              bounces: trace.bounces,
+              dist: bestTravel,
+              score,
+              tol: 0.1,
+              ray: trace.points,
+              targetPoint: bestAirburst,
+              kind: 'frag',
+              targetEnemyId: hitE.id,
+            };
           }
         }
         continue;
@@ -3567,10 +3909,12 @@ export class GeminiContestant extends AbstractPlayer {
           let pCos: number;
           let pSin: number;
           if (isLaser) {
-            px = e0.x;
-            py = e0.y;
-            pCos = tr0Cos[ti];
-            pSin = tr0Sin[ti];
+            // Episode 6 Laser 0.35s charge lead (predict 0.27s along damped enemy track)
+            const lPred = this.sampleTrack(tr, WEAPONS.laser.chargeTime * 0.76);
+            px = lPred.x;
+            py = lPred.y;
+            pCos = Math.cos(lPred.angle);
+            pSin = Math.sin(lPred.angle);
           } else {
             const pred = this.predictInterceptScalar(tr, cx, cy, dx, dy, segDist, traveled, projSpd);
             px = pred.x;
@@ -3726,6 +4070,46 @@ export class GeminiContestant extends AbstractPlayer {
     return true;
   }
 
+  private canSurviveCharge(
+    ctx: BotContext,
+    post: TankPose,
+    chargeTime: number,
+    oracles: readonly BulletOracle[]
+  ): boolean {
+    const { self } = ctx;
+    if (self.divineShieldRemaining > chargeTime + 0.08) return true;
+    const cos = Math.cos(post.angle);
+    const sin = Math.sin(post.angle);
+    let hits = 0;
+    const cSegs = this.activeCache.cSegs;
+    for (let ci = 0; ci < cSegs.length; ci++) {
+      const cs = cSegs[ci];
+      if (cs.remaining <= chargeTime + 0.08) {
+        const cp = closestPointOnSegment(post.x, post.y, cs.x1, cs.y1, cs.x2, cs.y2);
+        if (obbDistFast(cp.x, cp.y, post.x, post.y, cos, sin) - cs.radius <= 5.5) hits++;
+      }
+    }
+    const bSegs = this.activeCache.bSegs;
+    for (let si = 0; si < bSegs.length; si++) {
+      const seg = bSegs[si];
+      if (seg.t0 > chargeTime + 0.05) continue;
+      if (seg.minSelfT >= 0 && chargeTime < seg.minSelfT) continue;
+      const ta = seg.t0 > 0 ? seg.t0 : 0;
+      const tb = seg.t1 < chargeTime + 0.05 ? seg.t1 : chargeTime + 0.05;
+      if (tb < ta) continue;
+      const bx0 = seg.x1 + seg.bvx * (ta - seg.t0);
+      const by0 = seg.y1 + seg.bvy * (ta - seg.t0);
+      const bx1 = seg.x1 + seg.bvx * (tb - seg.t0);
+      const by1 = seg.y1 + seg.bvy * (tb - seg.t0);
+      const cp = closestPointOnSegment(post.x, post.y, bx0, by0, bx1, by1);
+      if (obbDistFast(cp.x, cp.y, post.x, post.y, cos, sin) - seg.radius <= 3.0) {
+        hits++;
+      }
+    }
+    void oracles;
+    return self.hasShield ? hits <= 1 : hits === 0;
+  }
+
   private verifyExactLaser(ctx: BotContext, post: TankPose): ShotPlan | null {
     const { enemies, map } = ctx;
     const trace = this.traceBouncesFast(post.x, post.y, post.angle, WEAPONS.laser.maxBounces, WEAPONS.laser.maxRange, WEAPONS.laser.radius, map);
@@ -3740,7 +4124,11 @@ export class GeminiContestant extends AbstractPlayer {
       let victim: Tank | null = null;
       let hitP: Point | null = null;
       for (const e of enemies) {
-        const h = sweepTank(seg.from, seg.dir, bestD, WEAPONS.laser.radius, e);
+        // Test 0.27s predicted pose (accounting for 0.35s laser charge delay) + slow-target current pose
+        const predPose = this.sampleTrack(this.buildEnemyTrack(e, map), WEAPONS.laser.chargeTime * 0.76);
+        const hPred = sweepTank(seg.from, seg.dir, bestD, WEAPONS.laser.radius, predPose);
+        const hNow = sweepTank(seg.from, seg.dir, bestD, WEAPONS.laser.radius, e);
+        const h = hPred.hit ? hPred : Math.hypot(e.vx, e.vy) < 48 ? hNow : hPred;
         if (h.hit && h.dist < bestD) {
           bestD = h.dist;
           victim = e;
@@ -3778,7 +4166,7 @@ export class GeminiContestant extends AbstractPlayer {
     goal: GoalPlan | null
   ): boolean {
     const { self, map } = ctx;
-    if (shot.kind === 'laser') return true;
+    if (shot.kind === 'laser' || shot.kind === 'railgun') return true;
     const post = this.predictPostStepPose(self, th, tu, map);
     const isFrag = shot.kind === 'frag';
     const rad = isFrag ? WEAPONS.frag.radius : SHELL_RADIUS;
@@ -3787,8 +4175,8 @@ export class GeminiContestant extends AbstractPlayer {
     const angles = !isFrag && self.activeBuff === 'triple' ? WEAPONS.triple.scatter.map((o) => wrapAngle(post.angle + o)) : [post.angle];
 
     const hypo: BulletOracle[] = [];
-    const maxB = ctx.enemies.length >= 2 ? 4 : 4;
-    const look = isFrag ? life : 1.65;
+    const maxB = 4;
+    const look = isFrag ? Math.min(1.65, life) : 1.65;
 
     for (const ang of angles) {
       const cosA = Math.cos(ang);
@@ -3849,6 +4237,7 @@ export class GeminiContestant extends AbstractPlayer {
         bullet: {
           id: -1,
           ownerId: self.id,
+          ownerColor: self.color,
           kind: isFrag ? 'frag' : 'normal',
           x: ox,
           y: oy,
@@ -3861,6 +4250,7 @@ export class GeminiContestant extends AbstractPlayer {
           life,
           remaining: life,
           bounces: 0,
+          capturedBy: null,
         },
         segs,
         fragBurst,
