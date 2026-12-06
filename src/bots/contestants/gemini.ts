@@ -43,7 +43,7 @@ export const GEMINI_META: ContestantMetadata = {
   id: 'gemini4neon',
   name: 'gemini4neon',
   shortName: 'gemini4neon',
-  subtitle: 'V10.5',
+  subtitle: 'V10.8',
   color: '#8f44d8',
 };
 
@@ -317,6 +317,8 @@ export class GeminiContestant extends AbstractPlayer {
   private coupledHomingIds = new Set<number>();
   private lastDecideTick = -1;
   private travelStallTicks = 0;
+  private swarmStallTicks = 0;
+  private swarmKiteDir: 1 | -1 = 1;
 
   constructor() {
     super(GEMINI_META);
@@ -347,6 +349,8 @@ export class GeminiContestant extends AbstractPlayer {
     this.coupledHomingIds.clear();
     this.lastDecideTick = -1;
     this.travelStallTicks = 0;
+    this.swarmStallTicks = 0;
+    this.swarmKiteDir = 1;
     this.cachedShot = { tick: -99, shot: null };
   }
 
@@ -426,7 +430,7 @@ export class GeminiContestant extends AbstractPlayer {
       const curIdx = curC.row * map.cols + curC.col;
       if (this.recentCells.length === 0 || this.recentCells[this.recentCells.length - 1] !== curIdx) {
         this.recentCells.push(curIdx);
-        if (this.recentCells.length > 6) this.recentCells.shift();
+        if (this.recentCells.length > 12) this.recentCells.shift();
       }
     }
 
@@ -435,6 +439,7 @@ export class GeminiContestant extends AbstractPlayer {
       this.progressAnchor = { x: self.x, y: self.y };
       this.progressAnchorTick = ctx.tick;
     } else if (
+      !isSwarm &&
       ctx.tick - this.progressAnchorTick > 600 &&
       ctx.tick - this.lastShotTick > 200 &&
       ctx.tick > this.unstuckUntilTick &&
@@ -485,11 +490,17 @@ export class GeminiContestant extends AbstractPlayer {
     // 3) Strategic movement goal (Swarm Dijkstra Flow when >=5 enemies; Safe-Zone when 2..4; Predator Hunt in 1v1)
     const goal = this.selectStrategicGoal(ctx, isUnstucking);
 
-    // Track surgical travel-stall (only triggers if frozen >= 0.35s while NOT yet in targetCell; preserves safeCell holding!)
+    // Track surgical travel-stall (1v1/4-way doorway freeze) and fast swarm corner-stall (1v20 corner glide!)
     const tickDelta = this.lastDecideTick >= 0 ? Math.min(12, Math.max(1, ctx.tick - this.lastDecideTick)) : 1;
     this.lastDecideTick = ctx.tick;
-    if (
-      !isSwarm &&
+    if (isSwarm) {
+      if (Math.hypot(self.vx, self.vy) < 28) {
+        this.swarmStallTicks += tickDelta;
+      } else {
+        this.swarmStallTicks = 0;
+      }
+      this.travelStallTicks = 0;
+    } else if (
       Math.hypot(self.vx, self.vy) < 8 &&
       Math.abs(self.omega) < 0.2 &&
       goal.pathPoints.length >= 2
@@ -547,7 +558,7 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    const mineCadence = 44;
+    const mineCadence = isSwarm ? 24 : 44;
     if (self.heldWeapon === 'mine' && canFire && ctx.tick - this.lastMineTick > mineCadence) {
       const postPose = this.predictPostStepPose(self, bestMove.throttle, bestMove.turn, map);
       const backDir = { x: -Math.cos(postPose.angle), y: -Math.sin(postPose.angle) };
@@ -596,8 +607,8 @@ export class GeminiContestant extends AbstractPlayer {
         ? 1
         : isSwarm
         ? self.ammo >= 3 || ctx.unlimitedAmmo
-          ? 14
-          : 26
+          ? 10
+          : 20
         : self.ammo >= 5 || ctx.unlimitedAmmo
         ? 22
         : 32;
@@ -678,11 +689,11 @@ export class GeminiContestant extends AbstractPlayer {
         shot.kind === 'laser' || (isSwarm && shot.kind === 'frag')
           ? Math.PI
           : isSwarm
-          ? shot.bounces === 0 && shot.dist < 240
-            ? 1.65
-            : shot.bounces === 0 && shot.dist < 360
-            ? 1.35
-            : 0.95
+          ? shot.bounces === 0 && shot.dist < 220
+            ? 1.05
+            : shot.bounces === 0 && shot.dist < 340
+            ? 0.65
+            : 0.38
           : enemies.length >= 4
           ? 1.05
           : shot.bounces <= 1
@@ -694,14 +705,20 @@ export class GeminiContestant extends AbstractPlayer {
         const turnSteps = Math.max(1, Math.min(5, Math.ceil(Math.abs(err) / (CONTEST_PROFILE.turn * 0.08))));
 
         const aimManeuvers: ManeuverPrimitive[] = isSwarm
-          ? [
-              { id: 100, th1: -1, tu1: snapTurn, switchStep: turnSteps, th2: -1, tu2: 0 },
-              { id: 101, th1: 1, tu1: snapTurn, switchStep: turnSteps, th2: 1, tu2: 0 },
-              { id: 102, th1: -1, tu1: snapTurn, switchStep: turnSteps, th2: -1, tu2: 1 },
-              { id: 103, th1: -1, tu1: snapTurn, switchStep: turnSteps, th2: -1, tu2: -1 },
-              { id: 104, th1: 1, tu1: snapTurn, switchStep: turnSteps, th2: 1, tu2: 1 },
-              { id: 105, th1: 1, tu1: snapTurn, switchStep: turnSteps, th2: 1, tu2: -1 },
-            ]
+          ? enemies.length >= 6 && shot.kind !== 'laser' && shot.kind !== 'frag' && shot.dist >= 120
+            ? [
+                { id: 101, th1: 1, tu1: snapTurn, switchStep: turnSteps, th2: 1, tu2: 0 },
+                { id: 104, th1: 1, tu1: snapTurn, switchStep: turnSteps, th2: 1, tu2: 1 },
+                { id: 105, th1: 1, tu1: snapTurn, switchStep: turnSteps, th2: 1, tu2: -1 },
+              ]
+            : [
+                { id: 100, th1: -1, tu1: snapTurn, switchStep: turnSteps, th2: -1, tu2: 0 },
+                { id: 101, th1: 1, tu1: snapTurn, switchStep: turnSteps, th2: 1, tu2: 0 },
+                { id: 102, th1: -1, tu1: snapTurn, switchStep: turnSteps, th2: -1, tu2: 1 },
+                { id: 103, th1: -1, tu1: snapTurn, switchStep: turnSteps, th2: -1, tu2: -1 },
+                { id: 104, th1: 1, tu1: snapTurn, switchStep: turnSteps, th2: 1, tu2: 1 },
+                { id: 105, th1: 1, tu1: snapTurn, switchStep: turnSteps, th2: 1, tu2: -1 },
+              ]
           : [
               { id: 100, th1: -1, tu1: snapTurn, switchStep: turnSteps, th2: -1, tu2: 0 },
               { id: 101, th1: 0, tu1: snapTurn, switchStep: turnSteps, th2: -1, tu2: 0 },
@@ -721,15 +738,22 @@ export class GeminiContestant extends AbstractPlayer {
           }
         }
 
-        // Proven strict survival discipline: aim ONLY when lethalRisk === 0 (or laser instant-win; in swarm also allow quick zero-extra-risk snap)!
+        // Proven strict survival discipline: aim ONLY when lethalRisk === 0 (or laser instant-win; in swarm never sacrifice escape flow for a potshot!)
+        const swarmFlowOk =
+          !isSwarm ||
+          shot.kind === 'laser' ||
+          shot.kind === 'frag' ||
+          (shot.bounces === 0 && shot.dist < 210) ||
+          (bestAim !== null && bestAim.score >= bestMove.score - 150);
         const safeToAim =
           bestAim !== null &&
+          swarmFlowOk &&
           (bestAim.lethalRisk === 0 ||
             (shot.kind === 'laser' && bestAim.lethalRisk <= bestMove.lethalRisk + 2) ||
             (isSwarm &&
               bestMove.lethalRisk > 0 &&
               bestAim.lethalRisk <= bestMove.lethalRisk &&
-              Math.abs(err) <= 0.42));
+              Math.abs(err) <= 0.35));
 
         if (safeToAim && bestAim) {
           let fireNow = false;
@@ -767,7 +791,7 @@ export class GeminiContestant extends AbstractPlayer {
           ? 1
           : 2
         : isSwarm
-        ? bestMove.lethalRisk > 0
+        ? bestMove.lethalRisk > 0 || bestMove.totalDanger > 28
           ? 1
           : bestMove.totalDanger > 5
           ? 2
@@ -953,8 +977,8 @@ export class GeminiContestant extends AbstractPlayer {
     if (bullets.length === 0) return [];
 
     const isSwarm = ctx.enemies.length >= 5;
-    const stormMode = bullets.length > (isSwarm ? 18 : 32);
-    const maxStormBullets = isSwarm ? 28 : 44;
+    const stormMode = bullets.length > (isSwarm ? 22 : 32);
+    const maxStormBullets = isSwarm ? 34 : 44;
     const scored: Array<{ b: BulletObservation; priority: number }> = [];
     for (const b of bullets) {
       if (this.coupledHomingIds.has(b.id)) continue;
@@ -984,7 +1008,7 @@ export class GeminiContestant extends AbstractPlayer {
 
     for (let idx = 0; idx < scored.length; idx++) {
       const { b } = scored[idx];
-      const lookTime = Math.min(!stormMode ? 2.2 : idx < 16 ? 1.85 : 1.15, b.remaining);
+      const lookTime = Math.min(!stormMode ? 2.2 : idx < 20 ? 1.85 : 1.15, b.remaining);
 
       if (b.kind === 'homing') {
         const hSegs = this.forecastHomingBullet(ctx, b, lookTime);
@@ -994,7 +1018,7 @@ export class GeminiContestant extends AbstractPlayer {
         }
       }
 
-      const maxBounces = !stormMode ? 5 : idx < 16 ? 3 : 2;
+      const maxBounces = !stormMode ? 5 : idx < 20 ? 3 : 2;
       const maxDist = b.speed * lookTime;
       const trace = traceBounces({ x: b.x, y: b.y }, b.angle, maxBounces, maxDist, b.radius, map);
       const segs: TimedSegment[] = [];
@@ -1192,8 +1216,19 @@ export class GeminiContestant extends AbstractPlayer {
         const util = this.evaluatePickupUtility(ctx, p.type, p, mySteps, p.remaining);
         if (util <= 0) continue;
         const swarmBonus =
-          p.type === 'shield' ? 1.65 : p.type === 'mine' || p.type === 'frag' || p.type === 'laser' ? 1.45 : 1.05;
-        const finalScore = (util * swarmBonus) / (1 + plan.safeCost[pIdx] * 0.07);
+          p.type === 'shield'
+            ? 2.6
+            : p.type === 'mine'
+            ? 2.0
+            : p.type === 'laser'
+            ? 1.9
+            : p.type === 'frag'
+            ? 1.8
+            : p.type === 'triple'
+            ? 1.45
+            : 1.05;
+        const voronoiOk = plan.enemyBfs[pIdx] > mySteps;
+        const finalScore = ((util * swarmBonus) * (voronoiOk ? 1.35 : 0.65)) / (1 + plan.safeCost[pIdx] * 0.06);
         if (finalScore > 0.95 && (!bestPickup || finalScore > bestPickup.score)) {
           bestPickup = { cell: pc, score: finalScore, type: p.type };
         }
@@ -1212,7 +1247,7 @@ export class GeminiContestant extends AbstractPlayer {
         const d = distance(self, pt);
         if (d < 1) continue;
         const dir = { x: (pt.x - self.x) / d, y: (pt.y - self.y) / d };
-        if (!sweepWall(self, dir, d, TANK_BOUND_RADIUS + 2, map).hit) {
+        if (!sweepWall(self, dir, d, TANK_BOUND_RADIUS - 0.5, map).hit) {
           waypoint = pt;
           break;
         }
@@ -1330,7 +1365,7 @@ export class GeminiContestant extends AbstractPlayer {
     if (
       this.cachedSwarmPlan &&
       this.cachedSwarmPlan.myIdx === myIdx &&
-      ctx.tick - this.cachedSwarmPlan.tick < 10
+      ctx.tick - this.cachedSwarmPlan.tick < 6
     ) {
       return this.cachedSwarmPlan;
     }
@@ -1432,7 +1467,7 @@ export class GeminiContestant extends AbstractPlayer {
           u = i;
         }
       }
-      if (u === -1 || best > 360) break;
+      if (u === -1 || best > 540) break;
       visited[u] = 1;
       const ur = (u / cols) | 0;
       const uc = u - ur * cols;
@@ -1440,10 +1475,18 @@ export class GeminiContestant extends AbstractPlayer {
         const v = nb.row * cols + nb.col;
         if (visited[v]) continue;
         const ed = enemyBfs[v];
-        const ePen = ed === 0 ? 38 : ed === 1 ? 14 : ed === 2 ? 4.5 : ed === 3 ? 1.2 : 0;
+        const mySt = myField[v];
+        const ePen = ed === 0 ? 44 : ed === 1 ? 16 : ed === 2 ? 4.5 : ed === 3 ? 1.2 : 0;
+        // Capped Voronoi interception guard: prefers open breakout gaps without collapsing long-range paths in 19-hunter packs!
+        const margin = ed - mySt;
+        const voronoiPen = margin <= 0 ? Math.min(20, (1 - margin) * 6.5) : 0;
         const exitsV = neighbors(nb.col, nb.row, map).length;
-        const deadPen = exitsV <= 1 ? 30 : 0;
-        const stepCost = 1.0 + ePen + bulletHeat[v] * 1.6 + enemyDensity[v] * 2.2 + deadPen;
+        const deadPen = exitsV <= 1 ? 36 : 0;
+        const isVCorner = (nb.col <= 1 || nb.col >= cols - 2) && (nb.row <= 1 || nb.row >= rows - 2);
+        const isVEdge = nb.col === 0 || nb.col === cols - 1 || nb.row === 0 || nb.row === rows - 1;
+        const borderPen = isVCorner ? 38 : isVEdge ? 14 : 0;
+        const stepCost =
+          1.0 + ePen + voronoiPen + bulletHeat[v] * 1.5 + enemyDensity[v] * 1.8 + deadPen + borderPen;
         const cand = best + stepCost;
         if (cand < safeCost[v]) {
           safeCost[v] = cand;
@@ -1452,13 +1495,43 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    // 4) Pick best Tangential Inner-Oval Kite Hub (NEVER retreats into corner traps; loops horde into a single train!)
+    // 4) 360-deg 8-Sector Escape Gap Detector + Interior-Highway Breakout Hub!
+    // Finds the least-crowded angular sector out of 360-deg hunter encirclement AND pulls horde into a friendly-fire train!
+    const sectorThreat = new Float32Array(8);
+    for (let i = 0; i < enemies.length; i++) {
+      const e = enemies[i];
+      const d = Math.hypot(e.x - self.x, e.y - self.y);
+      const w = 10000 / ((d + 55) * (d + 55));
+      const ang = wrapAngle(Math.atan2(e.y - self.y, e.x - self.x));
+      const sec = ((Math.round((ang / (Math.PI * 2)) * 8) % 8) + 8) % 8;
+      sectorThreat[sec] += w;
+      sectorThreat[(sec + 1) & 7] += w * 0.45;
+      sectorThreat[(sec + 7) & 7] += w * 0.45;
+    }
+    let bestSector = 0;
+    let bestSectorScore = Infinity;
+    for (let s = 0; s < 8; s++) {
+      const sa = (s / 8) * Math.PI * 2;
+      // Gently discourage aiming breakout straight into outer arena boundary if we are near an edge
+      const probeX = self.x + Math.cos(sa) * 190;
+      const probeY = self.y + Math.sin(sa) * 190;
+      const oobPen =
+        probeX < 96 || probeX > map.width - 96 || probeY < 80 || probeY > map.height - 80 ? 0.55 : 0;
+      const sc = sectorThreat[s] + oobPen;
+      if (sc < bestSectorScore) {
+        bestSectorScore = sc;
+        bestSector = s;
+      }
+    }
+    const escapeSectorAngle = wrapAngle((bestSector / 8) * Math.PI * 2);
+
     const prevTarget = this.cachedSwarmPlan?.targetCell ?? null;
+    const prevIdx = prevTarget ? prevTarget.row * cols + prevTarget.col : -1;
     const arenaCx = map.width * 0.5;
     const arenaCy = map.height * 0.5;
     const myTheta = Math.atan2((self.y - arenaCy) * 2.0, self.x - arenaCx);
 
-    // Choose CW (+1) vs CCW (-1) tangential direction based on which arc ahead has lower enemy density
+    // Sticky CW (+1) vs CCW (-1) tangential direction with strong hysteresis so we NEVER U-turn into our chaser train!
     let cwLoad = 0;
     let ccwLoad = 0;
     for (let step = 1; step <= 2; step++) {
@@ -1466,15 +1539,15 @@ export class GeminiContestant extends AbstractPlayer {
       const aCcw = myTheta - step * 0.65;
       const cwC = cellAt(
         {
-          x: clamp(arenaCx + Math.cos(aCw) * 440, 64, map.width - 64),
-          y: clamp(arenaCy + Math.sin(aCw) * 205, 64, map.height - 64),
+          x: clamp(arenaCx + Math.cos(aCw) * 320, 140, map.width - 140),
+          y: clamp(arenaCy + Math.sin(aCw) * 145, 112, map.height - 112),
         },
         map
       );
       const ccwC = cellAt(
         {
-          x: clamp(arenaCx + Math.cos(aCcw) * 440, 64, map.width - 64),
-          y: clamp(arenaCy + Math.sin(aCcw) * 205, 64, map.height - 64),
+          x: clamp(arenaCx + Math.cos(aCcw) * 320, 140, map.width - 140),
+          y: clamp(arenaCy + Math.sin(aCcw) * 145, 112, map.height - 112),
         },
         map
       );
@@ -1483,69 +1556,97 @@ export class GeminiContestant extends AbstractPlayer {
       cwLoad += enemyDensity[cwIdx] * 10 + bulletHeat[cwIdx] * 3 + safeCost[cwIdx] * 0.25;
       ccwLoad += enemyDensity[ccwIdx] * 10 + bulletHeat[ccwIdx] * 3 + safeCost[ccwIdx] * 0.25;
     }
-    const kiteDir = cwLoad <= ccwLoad ? 1 : -1;
-    const idealTheta = wrapAngle(myTheta + kiteDir * 0.85);
-    const ovalAnchorX = clamp(arenaCx + Math.cos(idealTheta) * 440, 96, map.width - 96);
-    const ovalAnchorY = clamp(arenaCy + Math.sin(idealTheta) * 205, 96, map.height - 96);
+    if (this.swarmKiteDir === 1 && ccwLoad < cwLoad * 0.65) {
+      this.swarmKiteDir = -1;
+    } else if (this.swarmKiteDir === -1 && cwLoad < ccwLoad * 0.65) {
+      this.swarmKiteDir = 1;
+    }
+    const idealTheta = wrapAngle(myTheta + this.swarmKiteDir * 0.95);
+    const ovalAnchorX = clamp(arenaCx + Math.cos(idealTheta) * 320, 140, map.width - 140);
+    const ovalAnchorY = clamp(arenaCy + Math.sin(idealTheta) * 145, 112, map.height - 112);
 
     let bestIdx = myIdx;
     let bestScore = -1e9;
+
+    // If our current long-range target is still >= 2 steps away and NOT overrun by enemies, keep it locked!
+    const prevStillValid =
+      prevIdx >= 0 &&
+      myField[prevIdx] >= 2 &&
+      safeCost[prevIdx] < 240 &&
+      enemyBfs[prevIdx] >= 2 &&
+      bulletHeat[prevIdx] < 4.5;
 
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
         const idx = r * cols + c;
         const mySteps = myField[idx];
-        if (mySteps < 3 || mySteps > 20) continue;
-        if (safeCost[idx] > 260) continue;
+        const isPrev = idx === prevIdx;
+        if (!isPrev && (mySteps < 5 || mySteps > 18)) continue;
+        if (isPrev && mySteps < 2) continue;
+        if (safeCost[idx] > 480) continue;
 
         const nbs = neighbors(c, r, map);
         const exits = nbs.length;
         if (exits <= 1) continue;
 
-        // 2-hop enemy-free expansion volume: immediately rejects corner pockets with only 1 choke exit!
+        // 2-hop interior enemy-free expansion volume: immediately rejects edge/corner pockets!
         let freeVol = exits;
         for (const nb of nbs) {
           const v = nb.row * cols + nb.col;
-          if (enemyBfs[v] >= 2) {
+          const nbEdge = nb.col === 0 || nb.col === cols - 1 || nb.row === 0 || nb.row === rows - 1;
+          if (enemyBfs[v] >= 2 && !nbEdge) {
             const n2 = neighbors(nb.col, nb.row, map);
             freeVol += n2.length;
             for (const nb2 of n2) {
-              if (enemyBfs[nb2.row * cols + nb2.col] >= 2) freeVol += 0.6;
+              if (enemyBfs[nb2.row * cols + nb2.col] >= 2) freeVol += 0.65;
             }
           }
         }
 
         const pt = cellCenter(c, r, map);
-        const headingAlign = Math.cos(angleDiff(self.angle, bearing(self, pt)));
-        const recentPen = this.recentCells.includes(idx) ? 38 : 0;
+        const dirToPt = bearing(self, pt);
+        const headingAlign = Math.cos(angleDiff(self.angle, dirToPt));
+        const sectorAlign = Math.cos(angleDiff(escapeSectorAngle, dirToPt));
+        const recentPen = this.recentCells.includes(idx) ? 115 : 0;
 
-        // Strong corner-pocket rejection (outer 2x2 corners are death-boxes against 20 hunters!)
+        // Hard outer-edge & corner rejection so Swarm NEVER flees onto outer perimeter walls!
         const nearLeft = c <= 1;
         const nearRight = c >= cols - 2;
         const nearTop = r <= 1;
         const nearBot = r >= rows - 2;
         const isCornerBox = (nearLeft || nearRight) && (nearTop || nearBot);
-        const edgePen = isCornerBox ? 68 : c === 0 || c === cols - 1 || r === 0 || r === rows - 1 ? 18 : 0;
+        const isOuterBorder = c === 0 || c === cols - 1 || r === 0 || r === rows - 1;
+        const isInnerRing = nearLeft || nearRight || nearTop || nearBot;
+        const edgePen = isCornerBox ? 175 : isOuterBorder ? 98 : isInnerRing ? 12 : 0;
+        const interiorHubBonus = !isInnerRing && exits >= 3 ? 42 : !isOuterBorder && exits >= 3 ? 18 : 0;
 
-        // Tangential inner-oval pull: pulls Gemini smoothly along the perimeter circuit instead of into corners
+        // Exact Voronoi arrival margin: reward cells we reach cleanly BEFORE any hunter can intercept!
+        const voronoiMargin = clamp(enemyBfs[idx] - mySteps, -4, 7);
+
+        // Tangential interior-ring pull + 360-deg least-crowded sector breakout!
         const dOval = Math.hypot(pt.x - ovalAnchorX, pt.y - ovalAnchorY);
-        const ovalBonus = Math.max(0, 420 - dOval) * 0.12;
-        const distSweet = mySteps >= 4 && mySteps <= 12 ? 18 : 0;
+        const ovalBonus = Math.max(0, 380 - dOval) * 0.14;
+        const distSweet = mySteps >= 6 && mySteps <= 14 ? 26 : 0;
+        const flowBonus = headingAlign >= 0 ? headingAlign * 42 : headingAlign * 72;
+        const gapBreakoutBonus = sectorAlign * 56;
 
         let score =
-          Math.min(enemyBfs[idx], 9) * 16 +
-          freeVol * 2.6 +
+          Math.min(enemyBfs[idx], 8) * 14 +
+          voronoiMargin * 20 +
+          freeVol * 3.4 +
+          interiorHubBonus +
           ovalBonus +
-          distSweet -
-          enemyDensity[idx] * 40 -
-          safeCost[idx] * 1.4 -
-          bulletHeat[idx] * 15 -
+          distSweet +
+          flowBonus +
+          gapBreakoutBonus -
+          enemyDensity[idx] * 28 -
+          safeCost[idx] * 1.05 -
+          bulletHeat[idx] * 14 -
           recentPen -
-          edgePen +
-          headingAlign * 14;
+          edgePen;
 
-        if (prevTarget && prevTarget.col === c && prevTarget.row === r && mySteps >= 2) {
-          score += 18;
+        if (isPrev) {
+          score += prevStillValid ? 125 : 35;
         }
 
         if (score > bestScore) {
@@ -1555,13 +1656,18 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    // Fallback: if completely boxed in, escape to the safest adjacent neighbor
+    // Fallback: if completely boxed in, escape toward the safest interior-most neighbor
     if (bestIdx === myIdx) {
       const nbs = neighbors(myCell.col, myCell.row, map);
       let fbScore = -1e9;
       for (const nb of nbs) {
         const v = nb.row * cols + nb.col;
-        const s = enemyBfs[v] * 18 - bulletHeat[v] * 12 + neighbors(nb.col, nb.row, map).length * 8;
+        const nbEdge = nb.col === 0 || nb.col === cols - 1 || nb.row === 0 || nb.row === rows - 1;
+        const s =
+          enemyBfs[v] * 24 -
+          bulletHeat[v] * 14 +
+          neighbors(nb.col, nb.row, map).length * 14 -
+          (nbEdge ? 36 : 0);
         if (s > fbScore) {
           fbScore = s;
           bestIdx = v;
@@ -2206,29 +2312,61 @@ export class GeminiContestant extends AbstractPlayer {
 
       if (isSwarm) {
         const startExits = neighbors(startCell.col, startCell.row, map).length;
-        if (exits === 1) swarmExtra -= 75;
-        else if (startExits === 1 && exits >= 2) swarmExtra += 80;
+        if (exits === 1) swarmExtra -= 95;
+        else if (startExits === 1 && exits >= 2) swarmExtra += 90;
+        else if (exits >= 3) swarmExtra += 26;
+
+        // Strong rollout-level outer-edge, outer-corner, and 2-wall L-corner avoidance (never evade INTO a wall corner!)
+        const ec = endCell.col;
+        const er = endCell.row;
+        const endIsCorner = (ec <= 1 || ec >= map.cols - 2) && (er <= 1 || er >= map.rows - 2);
+        const endIsBorder = ec === 0 || ec === map.cols - 1 || er === 0 || er === map.rows - 1;
+        if (endIsCorner) swarmExtra -= 115;
+        else if (endIsBorder) swarmExtra -= 58;
+
+        const lxS = x - ec * map.cell;
+        const lyS = y - er * map.cell;
+        const dNS = map.hWalls[er][ec] ? lyS : 99;
+        const dSS = map.hWalls[er + 1][ec] ? map.cell - lyS : 99;
+        const dWS = map.vWalls[er][ec] ? lxS : 99;
+        const dES = map.vWalls[er][ec + 1] ? map.cell - lxS : 99;
+        const closeWS = (dNS < 22 ? 1 : 0) + (dSS < 22 ? 1 : 0) + (dWS < 22 ? 1 : 0) + (dES < 22 ? 1 : 0);
+        const minWS = Math.min(dNS, dSS, dWS, dES);
+        if (closeWS >= 2) swarmExtra -= 46;
+        else if (minWS < 19.5) swarmExtra -= 18;
+
+        // Direct live-enemy proximity shield so dodging bullets never drives straight into a hunter's barrel!
+        for (let i = 0; i < enemies.length; i++) {
+          const e = enemies[i];
+          const de = Math.hypot(x - e.x, y - e.y);
+          if (de < 54) swarmExtra -= (54 - de) * 4.2;
+          else if (de < 96) swarmExtra -= (96 - de) * 1.3;
+        }
 
         if (goal.swarmEnemyBfs) {
           const eb = goal.swarmEnemyBfs[endIdx];
-          if (eb <= 1) swarmExtra -= 155;
-          else if (eb === 2) swarmExtra -= 52;
-          else swarmExtra += Math.min(eb, 6) * 10;
+          if (eb <= 1) swarmExtra -= 165;
+          else if (eb === 2) swarmExtra -= 56;
+          else swarmExtra += Math.min(eb, 6) * 12;
         }
         if (goal.swarmBulletHeat) {
           const startIdx = startCell.row * map.cols + startCell.col;
           const heatDrop = goal.swarmBulletHeat[startIdx] - goal.swarmBulletHeat[endIdx];
           swarmExtra += heatDrop * 16 - goal.swarmBulletHeat[endIdx] * 14;
         }
+        // Full 108 px/s forward sprint beats 78 px/s reverse & 0 px/s pivot-freeze when outrunning 19 hunters!
+        if (th1 > 0 && st.earlyMoveDist >= 16) swarmExtra += 34;
+        else if (th1 === 0 && tu1 !== 0 && st.lethalRisk === 0) swarmExtra -= 48;
       }
     }
 
     const wallGrindStall = isSwarm && th1 !== 0 && st.earlyMoveDist < 10;
+    const isSwarmCornerStalled = isSwarm && this.swarmStallTicks >= 18;
     const isTravelStalled =
       !isSwarm && !survivalOnly && (Boolean(goal?.isUnstucking) || this.travelStallTicks >= 42) && st.totalDanger === 0;
     const idleStop = th1 === 0 && tu1 === 0 && isTravelStalled;
     let inertiaBonus = 0;
-    if (applyHysteresis && !(isSwarm && (maneuverId === 16 || wallGrindStall)) && !idleStop) {
+    if (applyHysteresis && !(isSwarm && (maneuverId === 16 || wallGrindStall || th1 === 0)) && !idleStop) {
       if (maneuverId === this.lastManeuverId) inertiaBonus += 18;
       if (th1 !== 0 && Math.sign(th1) === Math.sign(this.lastThrottle)) inertiaBonus += 14;
       if (tu1 !== 0 && Math.sign(tu1) === Math.sign(this.lastTurn)) inertiaBonus += 6;
@@ -2237,7 +2375,7 @@ export class GeminiContestant extends AbstractPlayer {
     const stopPenalty =
       th1 === 0 && tu1 === 0
         ? isSwarm
-          ? 135
+          ? 155
           : goal?.isUnstucking
           ? 350
           : isTravelStalled
@@ -2247,14 +2385,15 @@ export class GeminiContestant extends AbstractPlayer {
         ? 95
         : 0;
 
+        // Needle-threading dodge: lethal & direct hits are sacred, while harmless 8-12px grazes never paralyze breakout flow!
     const dangerCost = isSwarm
-      ? st.lethalRisk * 30 + st.directDanger * 68 + st.grazeDanger * 7
+      ? st.lethalRisk * 48 + st.directDanger * 85 + st.grazeDanger * 4
       : st.totalDanger * 62;
 
     const score =
       -dangerCost -
       st.lineExposure * (isSwarm ? 2.0 : 4.5) -
-      st.wallHits * (goal?.isUnstucking ? 8 : isTravelStalled ? 10 : 20) -
+      st.wallHits * (goal?.isUnstucking ? 8 : isSwarmCornerStalled ? 7 : isTravelStalled ? 10 : 20) -
       st.pickupOverwritePenalty -
       cornerPinPen +
       headroom +
