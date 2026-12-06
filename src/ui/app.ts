@@ -10,6 +10,7 @@ import {
 } from '../bots/human-player.ts';
 import {
   buildFourTankRoster,
+  buildTwentyTankFfaRoster,
   CONTESTANTS,
   createLaikaClone,
   LAIKA_ENTRY,
@@ -31,6 +32,7 @@ type MatchMode =
   | 'human_vs_laika'
   | 'stage1_gauntlet'
   | 'stage2_royale'
+  | 'ffa20_royale'
   | 'human_royale'
   | 'laika_mirror';
 
@@ -81,6 +83,7 @@ export class TankBattleApp {
   private bannerText: string | null = null;
   private bannerTimer: number | null = null;
   private hudTickCounter = 0;
+  private lastSwarmHudSig = '';
 
   constructor(root: HTMLElement) {
     this.root = root;
@@ -178,6 +181,16 @@ export class TankBattleApp {
       return;
     }
 
+    if (mode === 'ffa20_royale') {
+      this.totalRounds = 5;
+      this.currentRound = 1;
+      this.activeHumanPlayer = null;
+      this.setupRoster(buildTwentyTankFfaRoster());
+      this.screen = 'lineup';
+      this.renderScreen();
+      return;
+    }
+
     if (mode === 'human_royale') {
       this.totalRounds = 5;
       this.currentRound = 1;
@@ -243,6 +256,7 @@ export class TankBattleApp {
     this.bannerText = null;
     this.accumulator = 0;
     this.hudTickCounter = 0;
+    this.lastSwarmHudSig = '';
 
     this.sim = new TankSimulation({
       seed: this.baseSeed + this.gauntletIndex * 97 + this.currentRound * 131,
@@ -326,7 +340,7 @@ export class TankBattleApp {
       ? this.sim.getTanks().find((t) => t.id === outcome.winnerId)
       : null;
 
-    this.bannerText = winnerTank ? `${winnerTank.shortName} 夺冠` : '平局';
+    this.bannerText = winnerTank ? `${winnerTank.name} 夺冠` : '平局';
     this.updateLiveHud();
     const bannerEl = this.root.querySelector<HTMLElement>('#roundBanner');
     if (bannerEl) {
@@ -399,6 +413,98 @@ export class TankBattleApp {
     let maxScore = 0;
     for (const st of this.statsMap.values()) {
       if (st.score > maxScore) maxScore = st.score;
+    }
+
+    const isSwarmHud = tanks.length > 6;
+    if (isSwarmHud) {
+      const aliveCount = tanks.filter((t) => t.alive).length;
+      const aliveEl = this.root.querySelector<HTMLElement>('#swarmAliveNum');
+      if (aliveEl) aliveEl.textContent = `${aliveCount} / ${tanks.length}`;
+
+      const ranked = tanks
+        .map((t) => {
+          const st = this.statsMap.get(t.id);
+          return {
+            t,
+            score: st?.score ?? 0,
+            totalKills: (st?.kills ?? 0) + (this.sim!.getOutcome().finished ? 0 : t.kills),
+          };
+        })
+        .sort((a, b) => b.totalKills - a.totalKills || b.score - a.score || (b.t.alive ? 1 : 0) - (a.t.alive ? 1 : 0));
+
+      // Update hero bottom slot (gemini4neon)
+      const hero = tanks[0];
+      if (hero) {
+        const st = this.statsMap.get(hero.id);
+        const score = st?.score ?? 0;
+        const slot = this.root.querySelector<HTMLElement>(`[data-hud-id="${hero.id}"]`);
+        if (slot) {
+          slot.classList.toggle('dead', !hero.alive);
+          const scoreEl = slot.querySelector<HTMLElement>('.hud-score');
+          if (scoreEl) {
+            scoreEl.textContent = String(score);
+            scoreEl.classList.toggle('leader', maxScore > 0 && score === maxScore);
+          }
+          const segs = slot.querySelectorAll<HTMLElement>('.ammo-seg');
+          const filledCount = this.sim.unlimitedAmmo ? CONTEST_PROFILE.maxAmmo : hero.ammo;
+          segs.forEach((seg, idx) => {
+            const fromBottom = CONTEST_PROFILE.maxAmmo - 1 - idx;
+            const isFilled = fromBottom < filledCount;
+            seg.classList.toggle('filled', isFilled && !this.sim!.unlimitedAmmo);
+            seg.classList.toggle('unlimited', this.sim!.unlimitedAmmo);
+          });
+        }
+      }
+
+      // Only re-render leaderboard SVG DOM when kills/score/alive state actually changes!
+      const sig = ranked.map((x) => `${x.t.id}:${x.t.alive ? 1 : 0}:${x.totalKills}:${x.score}`).join('|');
+      if (sig === this.lastSwarmHudSig) return;
+      this.lastSwarmHudSig = sig;
+
+      // Top-4 compact leaders strip in bottom HUD
+      const leadersEl = this.root.querySelector<HTMLElement>('#swarmLeaders');
+      if (leadersEl) {
+        leadersEl.innerHTML = ranked
+          .slice(0, 4)
+          .map(({ t, score, totalKills }) => {
+            const icon = t.isBoss ? laikaSvg(24) : tankSvg(t.color, 24);
+            const isHero = t.id === 'gemini4neon';
+            return `
+              <div class="swarm-leader-chip ${!t.alive ? 'dead' : ''} ${isHero ? 'hero' : ''}">
+                ${icon}
+                <div class="swarm-leader-meta">
+                  <div class="swarm-leader-name">${t.name}</div>
+                  <div class="swarm-leader-stat">${totalKills}杀 · ${score}分</div>
+                </div>
+              </div>
+            `;
+          })
+          .join('');
+      }
+
+      // Right sidebar Top-10 live kill leaderboard (always keeps hero visible!)
+      const killListEl = this.root.querySelector<HTMLElement>('#swarmKillList');
+      if (killListEl) {
+        const top10 = ranked.slice(0, 10);
+        if (!top10.some((x) => x.t.id === 'gemini4neon')) {
+          const heroEntry = ranked.find((x) => x.t.id === 'gemini4neon');
+          if (heroEntry) top10[top10.length - 1] = heroEntry;
+        }
+        killListEl.innerHTML = top10
+          .map(({ t, totalKills }) => {
+            const icon = t.isBoss ? laikaSvg(18) : tankSvg(t.color, 18);
+            const isHero = t.id === 'gemini4neon';
+            return `
+              <div class="kill-item ${!t.alive ? 'dead' : ''} ${isHero ? 'hero' : ''}">
+                <div class="kill-badge">${icon}</div>
+                <div class="kill-tag">${isHero ? 'neon' : t.shortName}</div>
+                <div class="kill-count">${totalKills}</div>
+              </div>
+            `;
+          })
+          .join('');
+      }
+      return;
     }
 
     for (const t of tanks) {
@@ -522,6 +628,25 @@ export class TankBattleApp {
             </div>
             <div class="mode-icons">
               ${buildFourTankRoster().map((p) => (p.meta.isBoss ? laikaSvg(34) : tankSvg(p.meta.color, 32))).join('')}
+            </div>
+          </button>
+
+          <button class="mode-card featured" data-mode="ffa20_royale">
+            <div class="mode-card-top">
+              <span class="mode-tag">极限吃鸡 · 不分敌我</span>
+              <span style="font-size:12px;color:#8a8e9c;">共 5 局</span>
+            </div>
+            <div class="mode-title">20人绝命大乱斗</div>
+            <div class="mode-desc">
+              20 台坦克同场不分敌我自由混战（gemini4neon + 19 台各色 Laika 全员互打、无阵营），最后存活者吃鸡 +1 分，极致群战弹幕求生！
+            </div>
+            <div class="mode-icons">
+              ${tankSvg('#8f44d8', 32)}
+              ${tankSvg('#e87d2e', 28)}
+              ${tankSvg('#3485e6', 28)}
+              ${tankSvg('#2ecc71', 28)}
+              ${tankSvg('#e03131', 28)}
+              <span class="mode-icons-extra">+15</span>
             </div>
           </button>
 
@@ -650,24 +775,33 @@ export class TankBattleApp {
   }
 
   private renderLineup(): void {
+    const isSwarmMode = this.players.length > 6;
     const title =
-      this.mode === 'laika_mirror'
+      this.mode === 'ffa20_royale'
+        ? 'AI 坦克大乱斗 · 20人绝命大乱斗'
+        : this.mode === 'laika_mirror'
         ? 'AI 坦克大乱斗 · Laika 猎犬内战'
         : 'AI 坦克大乱斗 · 四人混战';
+    const sub =
+      this.mode === 'ffa20_royale'
+        ? `${this.totalRounds} 局 · 20 台坦克不分敌我自由混战 · 最后存活者得 1 分`
+        : `${this.totalRounds} 局 · 最后存活者得 1 分`;
     this.root.innerHTML = `
       <div class="dark-screen">
         <h1 class="dark-title">${title}</h1>
-        <p class="dark-sub">${this.totalRounds} 局 · 最后存活者得 1 分</p>
+        <p class="dark-sub">${sub}</p>
 
-        <div class="lineup-grid">
+        <div class="lineup-grid ${isSwarmMode ? 'swarm-lineup' : ''}">
           ${this.players
             .map((p) => {
-              const icon = p.meta.isBoss ? laikaSvg(96) : tankSvg(p.meta.color, 96);
+              const sz = isSwarmMode ? 44 : 96;
+              const icon = p.meta.isBoss ? laikaSvg(sz) : tankSvg(p.meta.color, sz);
+              const isHero = isSwarmMode && p.meta.id === 'gemini4neon';
               return `
-                <div class="lineup-card">
+                <div class="lineup-card ${isHero ? 'hero-card' : ''}">
                   <div class="lineup-icon-box">${icon}</div>
                   <div class="lineup-accent" style="background:${p.meta.color === '#ffffff' ? '#ffffff' : p.meta.color};"></div>
-                  <div class="lineup-name">${p.meta.shortName}</div>
+                  <div class="lineup-name">${p.meta.name}</div>
                   <div class="lineup-tier">${p.meta.subtitle ?? ''}</div>
                 </div>
               `;
@@ -692,14 +826,21 @@ export class TankBattleApp {
   }
 
   private renderArena(): void {
+    const isSwarmHud = this.players.length > 6;
     const stageSub =
       this.mode === 'stage1_gauntlet' || this.mode === 'human_vs_laika'
         ? '第一关 · 闯关'
+        : this.mode === 'ffa20_royale'
+        ? '极限吃鸡 · 20人混战'
         : '第二关 · 混战';
     const footerRule =
       this.mode === 'stage1_gauntlet' ? '一局定输赢' : '最后存活 +1';
 
     const showTouch = Boolean(this.activeHumanPlayer && this.showTouchControls);
+    const heroPlayer = this.players[0];
+    const heroAmmoBars = Array.from({ length: CONTEST_PROFILE.maxAmmo }, () =>
+      `<div class="ammo-seg filled"></div>`
+    ).join('');
 
     this.root.innerHTML = `
       <div class="arena-shell">
@@ -752,6 +893,26 @@ export class TankBattleApp {
             }
           </div>
 
+          ${
+            isSwarmHud && heroPlayer
+              ? `
+          <footer class="bottom-hud swarm-hud">
+            <div class="hud-slot swarm-hero-slot" data-hud-id="${heroPlayer.meta.id}">
+              <div class="hud-slot-top">
+                <div class="hud-icon">${tankSvg(heroPlayer.meta.color, 64)}</div>
+                <div class="hud-score">0</div>
+                <div class="ammo-bars">${heroAmmoBars}</div>
+              </div>
+              <div class="hud-name">${heroPlayer.meta.name}</div>
+            </div>
+            <div class="swarm-alive-box">
+              <div class="swarm-alive-label">场上存活</div>
+              <div class="swarm-alive-num" id="swarmAliveNum">${this.players.length} / ${this.players.length}</div>
+            </div>
+            <div class="swarm-leaders" id="swarmLeaders"></div>
+          </footer>
+          `
+              : `
           <footer class="bottom-hud">
             ${this.players
               .map((p) => {
@@ -772,21 +933,27 @@ export class TankBattleApp {
               })
               .join('')}
           </footer>
+          `
+          }
         </main>
 
-        <aside class="side-right">
-          <div class="kills-title">击杀</div>
-          ${this.players
-            .map((p) => {
-              const icon = p.meta.isBoss ? laikaSvg(30) : tankSvg(p.meta.color, 30);
-              return `
-                <div class="kill-item" data-kill-id="${p.meta.id}">
-                  <div class="kill-badge">${icon}</div>
-                  <div class="kill-count">0</div>
-                </div>
-              `;
-            })
-            .join('')}
+        <aside class="side-right ${isSwarmHud ? 'swarm-kills' : ''}">
+          <div class="kills-title">${isSwarmHud ? '击杀榜' : '击杀'}</div>
+          ${
+            isSwarmHud
+              ? `<div id="swarmKillList" style="display:contents;"></div>`
+              : this.players
+                  .map((p) => {
+                    const icon = p.meta.isBoss ? laikaSvg(30) : tankSvg(p.meta.color, 30);
+                    return `
+                      <div class="kill-item" data-kill-id="${p.meta.id}">
+                        <div class="kill-badge">${icon}</div>
+                        <div class="kill-count">0</div>
+                      </div>
+                    `;
+                  })
+                  .join('')
+          }
         </aside>
       </div>
     `;
@@ -945,7 +1112,11 @@ export class TankBattleApp {
     this.root.innerHTML = `
       <div class="dark-screen">
         <h1 class="dark-title">闯关成绩</h1>
-        <p class="dark-sub">第一关 · 四家轮流单挑 Laika（一局定输赢）</p>
+        <p class="dark-sub">${
+          CONTESTANTS.length === 1
+            ? `第一关 · ${CONTESTANTS[0].meta.shortName} 单挑 Laika（一局定输赢）`
+            : '第一关 · 各家 AI 轮流单挑 Laika（一局定输赢）'
+        }</p>
 
         <div class="stats-wrap">
           <div class="stats-header" style="grid-template-columns:2.4fr 1fr 0.9fr 1fr;">
@@ -1019,16 +1190,19 @@ export class TankBattleApp {
             <div class="hide-sm">对局用时</div>
           </div>
 
+          <div class="stats-scroll">
           ${rows
-            .map((r) => {
+            .map((r, idx) => {
               const rate = r.shots > 0 ? `${((r.kills / r.shots) * 100).toFixed(1)}%` : '0.0%';
               const icon = r.isBoss ? laikaSvg(32) : tankSvg(r.color, 32);
+              const rankHtml = rows.length > 6 ? `<div class="stats-rank">#${idx + 1}</div>` : '';
               return `
-                <div class="stats-row">
+                <div class="stats-row" ${r.id === 'gemini4neon' && rows.length > 6 ? 'style="border:1.5px solid rgba(143,68,216,0.7);"' : ''}>
                   <div class="stats-row-bar" style="background:${r.color};"></div>
                   <div class="stats-player-cell">
+                    ${rankHtml}
                     <div class="stats-icon-badge">${icon}</div>
-                    <span>${r.name}</span>
+                    <span title="${r.name}">${r.name}</span>
                   </div>
                   <div class="stats-score">${r.score}</div>
                   <div>${r.kills}</div>
@@ -1040,6 +1214,7 @@ export class TankBattleApp {
               `;
             })
             .join('')}
+          </div>
 
           <div class="stats-footnote">开火 = 发射次数（含特殊武器），击杀不含自杀</div>
         </div>

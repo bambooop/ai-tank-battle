@@ -34,10 +34,15 @@ export function getBotById(id: string): RegisteredBot | undefined {
   return ALL_BOTS.find((b) => b.id === normalized);
 }
 
-export function createLaikaClone(id: string, name: string, color: string): AbstractPlayer {
-  const bot = new LaikaBot(id, name, name);
+export function createLaikaClone(
+  id: string,
+  name: string,
+  color: string,
+  shortName: string = name
+): AbstractPlayer {
+  const bot = new LaikaBot(id, name, shortName);
   return Object.assign(bot, {
-    meta: { ...bot.meta, id, name, shortName: name, color, isBoss: false },
+    meta: { ...bot.meta, id, name, shortName, color, isBoss: false },
   });
 }
 
@@ -54,6 +59,23 @@ export function buildFourTankRoster(): AbstractPlayer[] {
   while (roster.length < 4 && idx < fillers.length) {
     const [id, name, color] = fillers[idx++];
     roster.push(id === 'laika' ? new LaikaBot() : createLaikaClone(id, name, color));
+  }
+  return roster;
+}
+
+const FFA20_PALETTE = [
+  '#e87d2e', '#3485e6', '#2ecc71', '#e03131', '#f59f00',
+  '#12b886', '#f06595', '#5c7cfa', '#82c91e', '#fd7e14',
+  '#22b8cf', '#fa5252', '#40c057', '#fab005', '#4c6ef5',
+  '#e64980', '#15aabf', '#94d82d', '#ffffff',
+];
+
+/** Build a 20-tank Free-For-All (不分敌我) Battle Royale roster: gemini4neon + 19 colorful Laika combatants. */
+export function buildTwentyTankFfaRoster(): AbstractPlayer[] {
+  const roster: AbstractPlayer[] = CONTESTANTS.slice(0, 1).map((c) => c.create());
+  for (let i = 1; roster.length < 20; i++) {
+    const color = FFA20_PALETTE[(i - 1) % FFA20_PALETTE.length];
+    roster.push(createLaikaClone(`laika_ffa_${i}`, `Laika #${i}`, color, `#${i}`));
   }
   return roster;
 }

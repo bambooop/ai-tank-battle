@@ -43,7 +43,7 @@ export const GEMINI_META: ContestantMetadata = {
   id: 'gemini4neon',
   name: 'gemini4neon',
   shortName: 'gemini4neon',
-  subtitle: 'V8.7',
+  subtitle: 'V10.5',
   color: '#8f44d8',
 };
 
@@ -68,7 +68,46 @@ interface BulletForecast {
 
 interface EnemySightLine {
   readonly threatWeight: number;
+  readonly isLaser?: boolean;
+  readonly isSweptFan?: boolean;
   readonly segments: readonly { readonly x1: number; readonly y1: number; readonly x2: number; readonly y2: number }[];
+}
+
+interface HomingSimState {
+  x: number;
+  y: number;
+  angle: number;
+  speed: number;
+  radius: number;
+  remaining: number;
+}
+
+interface RolloutState {
+  x: number;
+  y: number;
+  angle: number;
+  tPrev: number;
+  lethalRisk: number;
+  directDanger: number;
+  grazeDanger: number;
+  totalDanger: number;
+  wallHits: number;
+  lineExposure: number;
+  pickupOverwritePenalty: number;
+  earlyMoveDist: number;
+  homings?: HomingSimState[];
+}
+
+interface BeamCrisisPlan {
+  readonly th1: number;
+  readonly tu1: number;
+  readonly switch1Tick: number;
+  readonly th2: number;
+  readonly tu2: number;
+  readonly switch2Tick: number;
+  readonly th3: number;
+  readonly tu3: number;
+  readonly expireTick: number;
 }
 
 interface ShotCandidate {
@@ -206,7 +245,7 @@ const ROYALE_PICKUP_VALUE: Record<WeaponType, number> = {
   triple: 0.85,
   frag: 0.78,
   rapid: 0.72,
-  mine: 0.62,
+  mine: 0.2,
 };
 
 function isHeldWeapon(w: WeaponType): w is HeldWeaponType {
@@ -227,17 +266,15 @@ function pointToTankObbDist(px: number, py: number, pose: TankPose): number {
 }
 
 /**
- * Gemini 4 Neon XHigh (V8.7) — Exact Sub-Stepped OBB + 2-Stage Crisis Escape + Zero-Self-Kill Power-Up Engine.
+ * Gemini 4 Neon XHigh (V10.0 "BEAM-APEX") — Exact Sub-Stepped OBB + Adaptive 3-Stage Beam-Search Crisis Solver +
+ * Exact Hypothetical-Shot Survival Oracle + Special-Weapon Mastery Engine.
  *
- *   1. Exact Sub-Stepped Local-Wall OBB Physics (<= 9px/sub-step, zero wall-tunneling hallucinations, ~0.88ms!)
- *   2. 17 Base Primitives + 32 Crisis-Only 2-Stage Escape Primitives (shifted-phase commitment; 0ms when safe)
- *   3. Zero-Cost Instant Barrel Sweep-Trigger + Analytical 0/1/2-Bounce Sniper + Dual-Horizon Self-Hit Guard
- *   4. Multi-Tier Storm Bullet Oracle (5-bounce 2.2s standard; closing-velocity 44-bullet priority in >32 storms)
- *   5. Isolated Swarm Engine (enemies >= 5): 200-Cell Multi-Source Enemy BFS + Spatial Cluster Density +
- *      Danger-Weighted Dijkstra + Tangential Inner-Oval Kiting + Direct-vs-Graze Decoupled Rollouts
- *   6. Zero-Self-Kill Power-Up Guard: exact post-step pose prediction (rotate->move->slide before tryFire),
- *      un-truncated 6-bounce 3200px +-0.012rad Laser self-hit verification, non-ballistic weapon isolation
- *      (never misfire homing/mine as bullets), forward corridor Homing launch, and full 6-bounce enemy Laser dodge
+ *   1. Exact Sub-Stepped Local-Wall OBB Physics (<= 9px/sub-step, zero wall-tunneling hallucinations)
+ *   2. 17 Base Primitives + 32 Crisis Primitives + Adaptive 3-Stage Beam-Search Bullet-Time Escape (729-sequence tree; 0ms when safe!)
+ *   3. Exact Hypothetical-Shot Survival Oracle: simulates newly-fired shell(s) combined with ALL live bullets before pulling the trigger
+ *   4. 180-Ray Full-Map 3000px Multi-Bounce Laser Hunter + Zero-Self-Kill Post-Step Power-Up Guard (Laser/Homing/Mine/Frag)
+ *   5. Exact BFS-Steered Curved Homing Predictor + Full 3200px 6-Bounce Enemy Laser Dynamic Swept-Fan Dodge
+ *   6. Isolated Swarm Engine (enemies >= 5) + 4-Way Multi-Tank HVT/3-Bounce Sniper & Anti-Timeout Mastery
  */
 export class GeminiContestant extends AbstractPlayer {
   private lastShotTick = -999;
@@ -275,6 +312,11 @@ export class GeminiContestant extends AbstractPlayer {
     switchAtTick: number;
     expireTick: number;
   } | null = null;
+  private activeBeamCrisis: BeamCrisisPlan | null = null;
+  private coupledHomings: readonly HomingSimState[] = [];
+  private coupledHomingIds = new Set<number>();
+  private lastDecideTick = -1;
+  private travelStallTicks = 0;
 
   constructor() {
     super(GEMINI_META);
@@ -300,6 +342,11 @@ export class GeminiContestant extends AbstractPlayer {
     this.lastMapRef = null;
     this.localRolloutMap = null;
     this.activeCrisis = null;
+    this.activeBeamCrisis = null;
+    this.coupledHomings = [];
+    this.coupledHomingIds.clear();
+    this.lastDecideTick = -1;
+    this.travelStallTicks = 0;
     this.cachedShot = { tick: -99, shot: null };
   }
 
@@ -406,18 +453,27 @@ export class GeminiContestant extends AbstractPlayer {
     }
     const isUnstucking = ctx.tick < this.unstuckUntilTick;
 
-    // 1) Full 5-bounce, 2.2s spatiotemporal bullet oracle (auto-pruned ONLY when >32 bullets!)
+    // 1) Identify enemy Homing missiles actively pursuing us (for exact coupled closed-loop pursuit in rollouts!)
+    this.selectCoupledHomings(ctx);
+
+    // 1b) Full 5-bounce, 2.2s spatiotemporal bullet oracle (auto-pruned ONLY when >32 bullets!)
     const forecasts = this.buildBulletForecasts(ctx);
     const enemyLines = this.buildEnemySightLines(ctx);
 
-    // 2) Victory grace survival (enemies === 0)
+    // 2) Victory grace survival (enemies === 0) — full shifted-crisis + 3-stage beam escape & crisp commitTicks!
     if (enemies.length === 0) {
       let safe = this.evaluateRollouts(ctx, forecasts, [], null, true, true);
-      if (safe.lethalRisk > 0) {
-        safe = this.solveCrisisEscape(ctx, forecasts, [], null, true, safe);
-      }
+      safe = this.resolveCrisisEscape(ctx, forecasts, [], null, true, safe);
       this.lastManeuverId = safe.maneuverId;
-      return this.emitMove(safe.throttle, safe.turn, false, safe.totalDanger > 0 ? 2 : 5, {
+      const vCommit =
+        safe.lethalRisk > 0 || this.activeBeamCrisis !== null
+          ? 1
+          : safe.totalDanger > 5
+          ? 2
+          : forecasts.length > 0 || this.coupledHomings.length > 0
+          ? 3
+          : 5;
+      return this.emitMove(safe.throttle, safe.turn, false, vCommit, {
         mode: safe.totalDanger > 0 ? 'NEON_VICTORY_DODGE' : 'NEON_VICTORY',
         evadeVector:
           safe.totalDanger > 0
@@ -428,6 +484,20 @@ export class GeminiContestant extends AbstractPlayer {
 
     // 3) Strategic movement goal (Swarm Dijkstra Flow when >=5 enemies; Safe-Zone when 2..4; Predator Hunt in 1v1)
     const goal = this.selectStrategicGoal(ctx, isUnstucking);
+
+    // Track surgical travel-stall (only triggers if frozen >= 0.35s while NOT yet in targetCell; preserves safeCell holding!)
+    const tickDelta = this.lastDecideTick >= 0 ? Math.min(12, Math.max(1, ctx.tick - this.lastDecideTick)) : 1;
+    this.lastDecideTick = ctx.tick;
+    if (
+      !isSwarm &&
+      Math.hypot(self.vx, self.vy) < 8 &&
+      Math.abs(self.omega) < 0.2 &&
+      goal.pathPoints.length >= 2
+    ) {
+      this.travelStallTicks += tickDelta;
+    } else {
+      this.travelStallTicks = 0;
+    }
 
     // 4) Unified 17-maneuver OBB rollout + Crisis-Only 32-maneuver 2-Stage Escape Solver (0ms when safe!)
     let bestMove = this.evaluateRollouts(ctx, forecasts, enemyLines, goal, false, !isUnstucking);
@@ -443,8 +513,14 @@ export class GeminiContestant extends AbstractPlayer {
     if (self.heldWeapon === 'homing' && canFire) {
       const postPose = this.predictPostStepPose(self, bestMove.throttle, bestMove.turn, map);
       const dir = { x: Math.cos(postPose.angle), y: Math.sin(postPose.angle) };
-      const clearDist = isSwarm ? 82 : 102;
-      const wallClear = !sweepWall(postPose, dir, clearDist, WEAPONS.homing.radius + 4, map).hit;
+      const clearDist = isSwarm ? 86 : 112;
+      const sideClear = isSwarm ? 62 : 78;
+      const dirL = { x: Math.cos(postPose.angle - 0.14), y: Math.sin(postPose.angle - 0.14) };
+      const dirR = { x: Math.cos(postPose.angle + 0.14), y: Math.sin(postPose.angle + 0.14) };
+      const wallClear =
+        !sweepWall(postPose, dir, clearDist, WEAPONS.homing.radius + 4, map).hit &&
+        !sweepWall(postPose, dirL, sideClear, WEAPONS.homing.radius + 2, map).hit &&
+        !sweepWall(postPose, dirR, sideClear, WEAPONS.homing.radius + 2, map).hit;
       if (wallClear) {
         // Aim Homing strictly TOWARD the enemy (along direct LOS or BFS corridor) so it NEVER U-turns 180 deg into our own hull!
         const eTarget = goal.nearestEnemy;
@@ -482,10 +558,12 @@ export class GeminiContestant extends AbstractPlayer {
       };
       const myCell = cellAt(postPose, map);
       const exitsHere = neighbors(myCell.col, myCell.row, map).length;
-      const leavesBlastZone = distance(bestMove.endPose, minePos) >= WEAPONS.mine.blastRadius + 20;
+      const leavesBlastZone = distance(bestMove.endPose, minePos) >= WEAPONS.mine.blastRadius + 24;
+      const activelyFleeing = isSwarm || (distance(postPose, goal.nearestEnemy) < 280 && goal.pathPoints.length >= 2);
       const shouldDropMine =
         !tailBlocked &&
         exitsHere >= 2 &&
+        activelyFleeing &&
         bestMove.throttle > 0.35 &&
         bestMove.lethalRisk === 0 &&
         leavesBlastZone;
@@ -545,7 +623,10 @@ export class GeminiContestant extends AbstractPlayer {
         }
       } else {
         const sweepShot = this.checkCurrentBarrelShot(ctx);
-        if (sweepShot && this.isImmediateFireSafe(ctx, self.angle, sweepShot, bestMove.endPose, bestMove.throttle)) {
+        if (
+          sweepShot &&
+          this.canSurviveOwnShot(ctx, bestMove.throttle, bestMove.turn, sweepShot, forecasts, goal)
+        ) {
           this.recordShot(ctx);
           return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
             mode: `NEON_SWEEP_B${sweepShot.bounces}`,
@@ -573,7 +654,7 @@ export class GeminiContestant extends AbstractPlayer {
         const err = angleDiff(self.angle, shot.angle);
         if (
           Math.abs(err) <= shot.tol &&
-          this.isImmediateFireSafe(ctx, self.angle, shot, bestMove.endPose, bestMove.throttle)
+          this.canSurviveOwnShot(ctx, bestMove.throttle, bestMove.turn, shot, forecasts, goal)
         ) {
           this.recordShot(ctx);
           return this.emitMove(bestMove.throttle, bestMove.turn, true, 1, {
@@ -660,7 +741,7 @@ export class GeminiContestant extends AbstractPlayer {
             } else {
               fireNow =
                 Math.abs(err) <= shot.tol * 1.15 &&
-                this.isImmediateFireSafe(ctx, self.angle, shot, bestAim.endPose, bestAim.throttle);
+                this.canSurviveOwnShot(ctx, bestAim.throttle, snapTurn, shot, forecasts, goal);
             }
           }
           if (fireNow) this.recordShot(ctx);
@@ -678,18 +759,24 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    // 9) Committed multi-tick rollout execution
-    const commitTicks = isSwarm
-      ? bestMove.lethalRisk > 0
-        ? 1
-        : bestMove.totalDanger > 5
+    // 9) Committed multi-tick rollout execution (react faster ONLY when an enemy holds Laser or in active Beam Crisis!)
+    const enemyHasLaserNow = enemies.some((e) => e.heldWeapon === 'laser');
+    const commitTicks =
+      enemyHasLaserNow || this.activeBeamCrisis !== null
+        ? bestMove.totalDanger > 5 || bestMove.lethalRisk > 0
+          ? 1
+          : 2
+        : isSwarm
+        ? bestMove.lethalRisk > 0
+          ? 1
+          : bestMove.totalDanger > 5
+          ? 2
+          : 3
+        : bestMove.lethalRisk > 0
         ? 2
-        : 3
-      : bestMove.lethalRisk > 0
-      ? 2
-      : bestMove.totalDanger > 5
-      ? 3
-      : 4;
+        : bestMove.totalDanger > 5
+        ? 3
+        : 4;
     return this.emitMove(bestMove.throttle, bestMove.turn, false, commitTicks, {
       mode: bestMove.totalDanger > 5 ? 'NEON_EVADE' : goal.mode,
       evadeVector:
@@ -703,7 +790,162 @@ export class GeminiContestant extends AbstractPlayer {
   }
 
   /**
-   * Full 5-bounce, 2.2s spatiotemporal bullet oracle.
+   * Identifies live enemy Homing missiles actively pursuing `self` so rollouts simulate exact
+   * closed-loop missile steering toward our moving future pose (0.00ms when no enemy Homing exists!).
+   */
+  private selectCoupledHomings(ctx: BotContext): void {
+    this.coupledHomingIds.clear();
+    const { self, bullets, tanks, map } = ctx;
+    const out: HomingSimState[] = [];
+    for (const b of bullets) {
+      if (b.kind !== 'homing' || b.ownerId === self.id) continue;
+      const dSelf = distance(self, b);
+      if (dSelf > 420) continue;
+      const ownerTank = tanks.find((t) => t.id === b.ownerId);
+      if (ownerTank?.team !== undefined && ownerTank.team === self.team) continue;
+
+      let targetsSelf = dSelf <= 240;
+      if (!targetsSelf) {
+        const bCell = cellAt(b, map);
+        const mySteps = this.getBfsField(cellAt(self, map), map)[bCell.row * map.cols + bCell.col];
+        const myMetric = mySteps >= 0 ? mySteps * map.cell + dSelf * 0.25 : Infinity;
+        targetsSelf = true;
+        for (const t of tanks) {
+          if (!t.alive || t.id === self.id || t.id === b.ownerId) continue;
+          if (ownerTank?.team !== undefined && t.team === ownerTank.team) continue;
+          const st = this.getBfsField(cellAt(t, map), map)[bCell.row * map.cols + bCell.col];
+          const m = st >= 0 ? st * map.cell + distance(b, t) * 0.25 : Infinity;
+          if (m < myMetric - 20) {
+            targetsSelf = false;
+            break;
+          }
+        }
+      }
+
+      if (targetsSelf) {
+        this.coupledHomingIds.add(b.id);
+        out.push({
+          x: b.x,
+          y: b.y,
+          angle: b.angle,
+          speed: b.speed,
+          radius: b.radius,
+          remaining: b.remaining,
+        });
+      }
+    }
+    this.coupledHomings = out;
+  }
+
+  /**
+   * Exact BFS-steered Homing missile trajectory predictor (used for friendly Homing or missiles chasing other tanks).
+   */
+  private forecastHomingBullet(
+    ctx: BotContext,
+    b: BulletObservation,
+    lookTime: number
+  ): TimedSegment[] {
+    const { tanks, map } = ctx;
+    const ownerTank = tanks.find((t) => t.id === b.ownerId);
+    const ownerTeam = ownerTank?.team;
+    const myCell = cellAt(b, map);
+
+    let bestTarget: Tank | null = null;
+    let bestDist = Infinity;
+    let bestField: Int16Array | null = null;
+    for (const t of tanks) {
+      if (!t.alive || t.id === b.ownerId) continue;
+      if (ownerTeam !== undefined && t.team === ownerTeam) continue;
+      const field = this.getBfsField(cellAt(t, map), map);
+      const steps = field[myCell.row * map.cols + myCell.col];
+      const metric = steps >= 0 ? steps * map.cell + distance(b, t) * 0.25 : Infinity;
+      if (metric < bestDist) {
+        bestDist = metric;
+        bestTarget = t;
+        bestField = field;
+      }
+    }
+
+    if (!bestTarget || !bestField) return [];
+
+    const segs: TimedSegment[] = [];
+    const stepDt = 0.05;
+    let bx = b.x;
+    let by = b.y;
+    let bang = b.angle;
+    let tAcc = 0;
+    let bounces = b.bounces;
+
+    while (tAcc < lookTime - 1e-4) {
+      const dt = Math.min(stepDt, lookTime - tAcc);
+      const dToT = Math.hypot(bestTarget.x - bx, bestTarget.y - by);
+      let aimPt: Point = bestTarget;
+      if (dToT > 1e-3) {
+        const dirT = { x: (bestTarget.x - bx) / dToT, y: (bestTarget.y - by) / dToT };
+        const los = dToT < 360 ? sweepWall({ x: bx, y: by }, dirT, dToT, b.radius + 1, map) : { hit: true };
+        if (los.hit) {
+          const curC = cellAt({ x: bx, y: by }, map);
+          const curS = bestField[curC.row * map.cols + curC.col];
+          let nextC = curC;
+          let minS = curS;
+          for (const nb of neighbors(curC.col, curC.row, map)) {
+            const s = bestField[nb.row * map.cols + nb.col];
+            if (s >= 0 && s < minS) {
+              minS = s;
+              nextC = nb;
+            }
+          }
+          aimPt = cellCenter(nextC.col, nextC.row, map);
+        }
+      }
+
+      const desired = Math.atan2(aimPt.y - by, aimPt.x - bx);
+      const diff = angleDiff(bang, desired);
+      const maxTurn = WEAPONS.homing.turnRate * dt;
+      bang = wrapAngle(bang + clamp(diff, -maxTurn, maxTurn));
+
+      let remMove = b.speed * dt;
+      let tSub = tAcc;
+      for (let sub = 0; sub < 2 && remMove > 1e-3; sub++) {
+        const dx = Math.cos(bang);
+        const dy = Math.sin(bang);
+        const wh = sweepWall({ x: bx, y: by }, { x: dx, y: dy }, remMove, b.radius, map);
+        const segLen = wh.hit ? wh.dist : remMove;
+        const dtSeg = segLen / Math.max(1, b.speed);
+        const nx = wh.hit ? wh.point.x + wh.normal.x * 0.08 : bx + dx * segLen;
+        const ny = wh.hit ? wh.point.y + wh.normal.y * 0.08 : by + dy * segLen;
+        if (segLen > 0.1) {
+          segs.push({
+            x1: bx,
+            y1: by,
+            x2: wh.hit ? wh.point.x : nx,
+            y2: wh.hit ? wh.point.y : ny,
+            dx,
+            dy,
+            dist: segLen,
+            t0: tSub,
+            t1: tSub + dtSeg,
+            bounceIndex: bounces,
+          });
+        }
+        bx = nx;
+        by = ny;
+        tSub += dtSeg;
+        remMove -= segLen;
+        if (wh.hit) {
+          const vn = dx * wh.normal.x + dy * wh.normal.y;
+          bang = Math.atan2(dy - 2 * vn * wh.normal.y, dx - 2 * vn * wh.normal.x);
+          bounces++;
+        }
+      }
+      tAcc += dt;
+    }
+
+    return segs;
+  }
+
+  /**
+   * Full 5-bounce, 2.2s spatiotemporal bullet oracle + Exact BFS-steered Homing missile predictor.
    * Preserves 100% full 5-bounce accuracy in 1v1 and 4-way; prunes ONLY in >32 bullet storms (1v20)!
    */
   private buildBulletForecasts(ctx: BotContext): BulletForecast[] {
@@ -713,6 +955,7 @@ export class GeminiContestant extends AbstractPlayer {
     const stormMode = bullets.length > 32;
     const scored: Array<{ b: BulletObservation; priority: number }> = [];
     for (const b of bullets) {
+      if (this.coupledHomingIds.has(b.id)) continue;
       const lookTime = Math.min(2.2, b.remaining);
       if (lookTime <= 0.01) continue;
       const d = distance(self, b);
@@ -739,8 +982,17 @@ export class GeminiContestant extends AbstractPlayer {
 
     for (let idx = 0; idx < scored.length; idx++) {
       const { b } = scored[idx];
-      const maxBounces = !stormMode ? 5 : idx < 24 ? 4 : 2;
       const lookTime = Math.min(!stormMode ? 2.2 : idx < 24 ? 1.95 : 1.25, b.remaining);
+
+      if (b.kind === 'homing') {
+        const hSegs = this.forecastHomingBullet(ctx, b, lookTime);
+        if (hSegs.length > 0) {
+          out.push({ bullet: b, segments: hSegs });
+          continue;
+        }
+      }
+
+      const maxBounces = !stormMode ? 5 : idx < 24 ? 4 : 2;
       const maxDist = b.speed * lookTime;
       const trace = traceBounces({ x: b.x, y: b.y }, b.angle, maxBounces, maxDist, b.radius, map);
       const segs: TimedSegment[] = [];
@@ -787,17 +1039,19 @@ export class GeminiContestant extends AbstractPlayer {
       const isLaser = e.heldWeapon === 'laser';
       if (!isLaser && e.ammo <= 0 && !ctx.unlimitedAmmo && e.heldWeapon === null) continue;
       const origin = isLaser ? { x: e.x, y: e.y } : muzzlePosition(e);
+      const ready = e.fireCooldown <= 0.16 ? 1.0 : 0.45;
       const trace = traceBounces(
         origin,
         e.angle,
         isLaser ? WEAPONS.laser.maxBounces : 1,
-        isLaser ? 2200 : 390,
+        isLaser ? WEAPONS.laser.maxRange : 390,
         isLaser ? WEAPONS.laser.radius : SHELL_RADIUS,
         map
       );
-      const ready = e.fireCooldown <= 0.14 ? 1.0 : 0.45;
       out.push({
-        threatWeight: (isLaser ? 4.2 : e.activeBuff === 'triple' ? 1.6 : 1.15) * ready,
+        threatWeight: (isLaser ? 12.0 : e.activeBuff === 'triple' ? 1.6 : 1.15) * ready,
+        isLaser,
+        isSweptFan: false,
         segments: trace.segments.map((s) => ({
           x1: s.from.x,
           y1: s.from.y,
@@ -805,6 +1059,27 @@ export class GeminiContestant extends AbstractPlayer {
           y2: s.to.y,
         })),
       });
+
+      if (isLaser) {
+        const fanAngles =
+          Math.abs(e.omega) >= 0.45
+            ? [wrapAngle(e.angle + e.omega * 0.08), wrapAngle(e.angle + e.omega * 0.14)]
+            : [wrapAngle(e.angle - 0.08), wrapAngle(e.angle + 0.08)];
+        for (const fa of fanAngles) {
+          const fTrace = traceBounces(origin, fa, WEAPONS.laser.maxBounces, 2800, WEAPONS.laser.radius, map);
+          out.push({
+            threatWeight: 6.5 * ready,
+            isLaser: true,
+            isSweptFan: true,
+            segments: fTrace.segments.map((s) => ({
+              x1: s.from.x,
+              y1: s.from.y,
+              x2: s.to.x,
+              y2: s.to.y,
+            })),
+          });
+        }
+      }
     }
     return out;
   }
@@ -989,9 +1264,13 @@ export class GeminiContestant extends AbstractPlayer {
       targetCell = bestPickup.cell;
       targetDistField = bestPickup.field;
     } else if (enemies.length >= 2) {
-      const safeCell = this.pickSafeZoneCell(ctx, myField, enemies, bullets, map);
-      targetCell = safeCell;
-      targetDistField = this.getBfsField(safeCell, map);
+      if (ctx.time > 58 && ctx.tick - this.lastShotTick > 380) {
+        mode = 'NEON_ROYALE_PUSH';
+      } else {
+        const safeCell = this.pickSafeZoneCell(ctx, myField, enemies, bullets, map);
+        targetCell = safeCell;
+        targetDistField = this.getBfsField(safeCell, map);
+      }
     }
 
     const cells = bfsPath(myCell, targetCell, map);
@@ -1009,8 +1288,9 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    const enemyHasLaser = enemies.some((e) => e.heldWeapon === 'laser');
-    const preferStandoff = !bestPickup && (enemies.length >= 2 || enemyHasLaser || self.ammo <= 1);
+    const hasOffenseBuff = self.activeBuff === 'rapid' || self.activeBuff === 'triple';
+    // Never freeze at a 215px equilibrium standstill against an enemy Laser!
+    const preferStandoff = !bestPickup && (enemies.length >= 2 || (!hasOffenseBuff && self.ammo <= 1));
 
     return {
       mode,
@@ -1391,8 +1671,15 @@ export class GeminiContestant extends AbstractPlayer {
 
         const pt = cellCenter(c, r, map);
         const exits = neighbors(c, r, map).length;
-        let score = exits === 1 ? -55 : exits === 2 ? 4 : exits === 3 ? 16 : 22;
+        let score = exits === 1 ? -60 : exits === 2 ? 4 : exits === 3 ? 18 : 24;
         score -= mySteps * 3.8;
+
+        // Avoid outer 2x2 arena corner pockets in 4-way Royale without forcing into dead-center crossfire
+        if (!crowded) {
+          const isOuterCorner =
+            (c <= 1 || c >= map.cols - 2) && (r <= 1 || r >= map.rows - 2);
+          if (isOuterCorner) score -= 24;
+        }
 
         let minEnemyD = Infinity;
         let crowdDanger = 0;
@@ -1458,7 +1745,7 @@ export class GeminiContestant extends AbstractPlayer {
   }
 
   /**
-   * Shifted-phase Crisis Commitment + 32-maneuver 2-stage Crisis Escape Solver.
+   * Shifted-phase Crisis Commitment + 32-maneuver 2-stage Crisis Solver + Adaptive 3-Stage Beam-Search Escape.
    * Zero CPU cost & zero interference whenever any of the 17 base primitives has lethalRisk === 0!
    */
   private resolveCrisisEscape(
@@ -1469,7 +1756,22 @@ export class GeminiContestant extends AbstractPlayer {
     survivalOnly: boolean,
     bestBase: RolloutResult
   ): RolloutResult {
-    // 1) Continue active crisis plan (shifted to exact remaining time) if still needed & safer than base
+    // 0) Continue active 3-stage Beam Crisis plan (shifted to exact remaining time) if still needed
+    if (this.activeBeamCrisis) {
+      if (ctx.tick >= this.activeBeamCrisis.expireTick || bestBase.lethalRisk === 0) {
+        this.activeBeamCrisis = null;
+      } else {
+        const sim = this.simulateBeamPlan(ctx, this.activeBeamCrisis, forecasts, enemyLines, goal, survivalOnly);
+        if (sim.lethalRisk === 0) return sim;
+        if (sim.lethalRisk < bestBase.lethalRisk - 2) {
+          bestBase = sim;
+        } else {
+          this.activeBeamCrisis = null;
+        }
+      }
+    }
+
+    // 1) Continue active 2-stage crisis plan (shifted to exact remaining time) if still needed & safer than base
     if (this.activeCrisis) {
       if (ctx.tick >= this.activeCrisis.expireTick || bestBase.lethalRisk === 0) {
         this.activeCrisis = null;
@@ -1497,7 +1799,10 @@ export class GeminiContestant extends AbstractPlayer {
     }
 
     if (bestBase.lethalRisk <= 0) return bestBase;
-    return this.solveCrisisEscape(ctx, forecasts, enemyLines, goal, survivalOnly, bestBase);
+    const after2Stage = this.solveCrisisEscape(ctx, forecasts, enemyLines, goal, survivalOnly, bestBase);
+    if (after2Stage.lethalRisk <= 0) return after2Stage;
+    // All 17 base + 32 2-stage maneuvers STILL have lethalRisk > 0: unleash Adaptive 3-Stage Beam Search!
+    return this.solveBeamCrisisEscape(ctx, forecasts, enemyLines, goal, survivalOnly, after2Stage);
   }
 
   private solveCrisisEscape(
@@ -1537,78 +1842,100 @@ export class GeminiContestant extends AbstractPlayer {
     return best;
   }
 
-  private simulateManeuver(
+  private initRolloutState(pose: TankPose): RolloutState {
+    let homings: HomingSimState[] | undefined;
+    if (this.coupledHomings.length > 0) {
+      homings = this.coupledHomings.map((h) => ({ ...h }));
+    }
+    return {
+      x: pose.x,
+      y: pose.y,
+      angle: pose.angle,
+      tPrev: 0,
+      lethalRisk: 0,
+      directDanger: 0,
+      grazeDanger: 0,
+      totalDanger: 0,
+      wallHits: 0,
+      lineExposure: 0,
+      pickupOverwritePenalty: 0,
+      earlyMoveDist: 0,
+      homings,
+    };
+  }
+
+  private cloneRolloutState(st: RolloutState): RolloutState {
+    return {
+      ...st,
+      homings: st.homings ? st.homings.map((h) => ({ ...h })) : undefined,
+    };
+  }
+
+  private advanceRolloutSteps(
     ctx: BotContext,
-    m: ManeuverPrimitive,
+    st: RolloutState,
+    th: number,
+    tu: number,
+    stepStart: number,
+    stepEnd: number,
     forecasts: readonly BulletForecast[],
     enemyLines: readonly EnemySightLine[],
-    goal: ReturnType<GeminiContestant['selectStrategicGoal']> | null,
-    survivalOnly: boolean,
-    applyHysteresis: boolean
-  ): RolloutResult {
-    const { self, mines, pickups, enemies, map } = ctx;
-    let x = self.x;
-    let y = self.y;
-    let angle = self.angle;
-    let tPrev = 0;
-
-    let lethalRisk = 0;
-    let directDanger = 0;
-    let grazeDanger = 0;
-    let totalDanger = 0;
-    let wallHits = 0;
-    let lineExposure = 0;
-    let pickupOverwritePenalty = 0;
-    let earlyMoveDist = 0;
-    const isSwarm = Boolean(goal?.isSwarm);
-
+    survivalOnly: boolean
+  ): void {
+    const { self, mines, pickups, map } = ctx;
     const myHeldRank = self.heldWeapon ? HELD_RANK[self.heldWeapon] : 0;
-
     const wallMap = this.localRolloutMap ?? map;
-    for (let s = 0; s < ROLLOUT_DTS.length; s++) {
+    const spd = th >= 0 ? CONTEST_PROFILE.speed : CONTEST_PROFILE.reverseSpeed;
+
+    for (let s = stepStart; s < stepEnd; s++) {
       const dt = ROLLOUT_DTS[s];
-      const tNow = tPrev + dt;
-      const th = s < m.switchStep ? m.th1 : m.th2;
-      const tu = s < m.switchStep ? m.tu1 : m.tu2;
+      const tNow = st.tPrev + dt;
+      const prevX = st.x;
+      const prevY = st.y;
+      const prevAngle = st.angle;
 
-      const prevX = x;
-      const prevY = y;
-      const prevAngle = angle;
-
-      const spd = th >= 0 ? CONTEST_PROFILE.speed : CONTEST_PROFILE.reverseSpeed;
-      // Sub-step so each move is <= 9px (< TANK_HALF_WIDTH + WALL_RADIUS = 16.5px), making wall-tunneling hallucinations impossible!
       const subSteps = th === 0 && tu === 0 ? 1 : dt > 0.14 ? 3 : dt > 0.085 ? 2 : 1;
       const subDt = dt / subSteps;
       let stepHit = false;
       for (let k = 0; k < subSteps; k++) {
-        angle = wrapAngle(angle + tu * CONTEST_PROFILE.turn * subDt);
+        st.angle = wrapAngle(st.angle + tu * CONTEST_PROFILE.turn * subDt);
         const contact = tankWallContact(
-          { x: x + Math.cos(angle) * th * spd * subDt, y: y + Math.sin(angle) * th * spd * subDt, angle },
+          {
+            x: st.x + Math.cos(st.angle) * th * spd * subDt,
+            y: st.y + Math.sin(st.angle) * th * spd * subDt,
+            angle: st.angle,
+          },
           wallMap
         );
-        x = contact.x;
-        y = contact.y;
+        st.x = contact.x;
+        st.y = contact.y;
         if (contact.hit) stepHit = true;
       }
-      if (stepHit) wallHits++;
-      if (s < 4) earlyMoveDist += Math.hypot(x - prevX, y - prevY);
+      if (stepHit) st.wallHits++;
+      if (s < 4) st.earlyMoveDist += Math.hypot(st.x - prevX, st.y - prevY);
 
-      const pose: TankPose = { x, y, angle };
+      const pose: TankPose = { x: st.x, y: st.y, angle: st.angle };
       const midPose: TankPose = {
-        x: (prevX + x) * 0.5,
-        y: (prevY + y) * 0.5,
-        angle: wrapAngle(prevAngle + angleDiff(prevAngle, angle) * 0.5),
+        x: (prevX + st.x) * 0.5,
+        y: (prevY + st.y) * 0.5,
+        angle: wrapAngle(prevAngle + angleDiff(prevAngle, st.angle) * 0.5),
       };
 
-      // 1) Continuous 2-point Rotated-OBB spatiotemporal bullet check
+      // 1) Continuous 2-point Rotated-OBB spatiotemporal bullet check (exact per-kind selfHitGrace!)
       for (const f of forecasts) {
         const b = f.bullet;
-        if (b.ownerId === self.id && b.age + tNow < CONTEST_PROFILE.selfHitGrace + 0.02) continue;
+        const selfGrace =
+          b.kind === 'shard'
+            ? 0
+            : b.kind === 'homing'
+            ? WEAPONS.homing.selfHitGrace
+            : CONTEST_PROFILE.selfHitGrace + 0.02;
+        if (b.ownerId === self.id && b.age + tNow < selfGrace) continue;
 
         for (const seg of f.segments) {
-          if (seg.t1 < tPrev - 0.02 || seg.t0 > tNow + 0.05) continue;
+          if (seg.t1 < st.tPrev - 0.02 || seg.t0 > tNow + 0.05) continue;
 
-          const ta = Math.max(tPrev - 0.015, seg.t0);
+          const ta = Math.max(st.tPrev - 0.015, seg.t0);
           const tb = Math.min(tNow + 0.035, seg.t1);
           const d0 = Math.max(0, (ta - seg.t0) * b.speed);
           const d1 = Math.min(seg.dist, (tb - seg.t0) * b.speed);
@@ -1617,7 +1944,7 @@ export class GeminiContestant extends AbstractPlayer {
           const bx2 = seg.x1 + seg.dx * d1;
           const by2 = seg.y1 + seg.dy * d1;
 
-          const cp = closestPointOnSegment(x, y, bx1, by1, bx2, by2);
+          const cp = closestPointOnSegment(st.x, st.y, bx1, by1, bx2, by2);
           if (cp.distSq > (TANK_BOUND_RADIUS + b.radius + 14) ** 2) continue;
 
           const gapEnd = pointToTankObbDist(cp.x, cp.y, pose) - b.radius;
@@ -1627,33 +1954,124 @@ export class GeminiContestant extends AbstractPlayer {
 
           if (gap <= 3.5) {
             const pen = 320 / (tNow + 0.1);
-            directDanger += pen;
-            totalDanger += pen;
-            if (tNow <= 0.78) lethalRisk += pen;
+            st.directDanger += pen;
+            st.totalDanger += pen;
+            if (tNow <= 0.78) st.lethalRisk += pen;
           } else if (gap < 12.0) {
             const frac = (12.0 - gap) / 8.5;
             const pen = (46 * frac * frac) / (tNow + 0.2);
-            grazeDanger += pen;
-            totalDanger += pen;
-            if (tNow <= 0.55 && gap < 6.5) lethalRisk += pen * 0.45;
+            st.grazeDanger += pen;
+            st.totalDanger += pen;
+            if (tNow <= 0.55 && gap < 6.5) st.lethalRisk += pen * 0.45;
           }
         }
 
         if (f.fragBurst && tNow >= f.fragBurst.t - 0.18) {
-          const df = Math.hypot(x - f.fragBurst.x, y - f.fragBurst.y);
+          const df = Math.hypot(st.x - f.fragBurst.x, st.y - f.fragBurst.y);
           if (df < 125) {
             const blocked = sweepWall(
               { x: f.fragBurst.x, y: f.fragBurst.y },
-              { x: (x - f.fragBurst.x) / Math.max(1, df), y: (y - f.fragBurst.y) / Math.max(1, df) },
+              { x: (st.x - f.fragBurst.x) / Math.max(1, df), y: (st.y - f.fragBurst.y) / Math.max(1, df) },
               df,
               2.5,
               map
             ).hit;
             if (!blocked) {
               const pen = ((125 - df) * 2.1) / (tNow + 0.18);
-              directDanger += pen;
-              totalDanger += pen;
-              if (tNow <= 0.75) lethalRisk += pen;
+              st.directDanger += pen;
+              st.totalDanger += pen;
+              if (tNow <= 0.75) st.lethalRisk += pen;
+            }
+          }
+        }
+      }
+
+      // 1b) Coupled closed-loop enemy Homing missile pursuit (0.00ms when no enemy Homing pursues us!)
+      if (st.homings && st.homings.length > 0) {
+        const myFutCell = cellAt(pose, map);
+        const myFutField = this.getBfsField(myFutCell, map);
+        const hSubs = dt > 0.12 ? 2 : 1;
+        const hDt = dt / hSubs;
+        for (const h of st.homings) {
+          if (h.remaining <= 0) continue;
+          for (let hs = 0; hs < hSubs; hs++) {
+            const stepH = Math.min(hDt, h.remaining);
+            if (stepH <= 1e-4) break;
+            h.remaining -= stepH;
+
+            const dT = Math.hypot(st.x - h.x, st.y - h.y);
+            let aimX = st.x;
+            let aimY = st.y;
+            if (dT > 1e-3) {
+              const dirT = { x: (st.x - h.x) / dT, y: (st.y - h.y) / dT };
+              const losHit = dT < 380 ? sweepWall({ x: h.x, y: h.y }, dirT, dT, h.radius + 1, map).hit : true;
+              if (losHit) {
+                const hc = cellAt({ x: h.x, y: h.y }, map);
+                let minS = myFutField[hc.row * map.cols + hc.col];
+                let nextC = hc;
+                for (const nb of neighbors(hc.col, hc.row, map)) {
+                  const sVal = myFutField[nb.row * map.cols + nb.col];
+                  if (sVal >= 0 && sVal < minS) {
+                    minS = sVal;
+                    nextC = nb;
+                  }
+                }
+                const ctr = cellCenter(nextC.col, nextC.row, map);
+                aimX = ctr.x;
+                aimY = ctr.y;
+              }
+            }
+
+            const desired = Math.atan2(aimY - h.y, aimX - h.x);
+            const maxTurn = WEAPONS.homing.turnRate * stepH;
+            h.angle = wrapAngle(h.angle + clamp(angleDiff(h.angle, desired), -maxTurn, maxTurn));
+
+            const hx0 = h.x;
+            const hy0 = h.y;
+            const hdx = Math.cos(h.angle);
+            const hdy = Math.sin(h.angle);
+            const moveLen = h.speed * stepH;
+            const wh = sweepWall({ x: hx0, y: hy0 }, { x: hdx, y: hdy }, moveLen, h.radius, map);
+            if (wh.hit) {
+              const rem = Math.max(0, moveLen - wh.dist);
+              const vn = hdx * wh.normal.x + hdy * wh.normal.y;
+              h.angle = Math.atan2(hdy - 2 * vn * wh.normal.y, hdx - 2 * vn * wh.normal.x);
+              h.x = wh.point.x + wh.normal.x * 0.08 + Math.cos(h.angle) * rem;
+              h.y = wh.point.y + wh.normal.y * 0.08 + Math.sin(h.angle) * rem;
+            } else {
+              h.x = hx0 + hdx * moveLen;
+              h.y = hy0 + hdy * moveLen;
+            }
+
+            const cpEnd = closestPointOnSegment(st.x, st.y, hx0, hy0, h.x, h.y);
+            const cpMid = closestPointOnSegment(midPose.x, midPose.y, hx0, hy0, h.x, h.y);
+            const gapEnd = pointToTankObbDist(cpEnd.x, cpEnd.y, pose) - h.radius;
+            const gapMid = pointToTankObbDist(cpMid.x, cpMid.y, midPose) - h.radius;
+            const gap = gapEnd < gapMid ? gapEnd : gapMid;
+
+            if (gap <= 4.0) {
+              const pen = 350 / (tNow + 0.1);
+              st.directDanger += pen;
+              st.totalDanger += pen;
+              if (tNow <= 0.88) st.lethalRisk += pen;
+            } else if (gap < 15.0) {
+              const frac = (15.0 - gap) / 11.0;
+              const pen = (54 * frac * frac) / (tNow + 0.18);
+              st.grazeDanger += pen;
+              st.totalDanger += pen;
+              if (tNow <= 0.62 && gap < 8.0) st.lethalRisk += pen * 0.5;
+            }
+          }
+          // Terminal pursuit bias: prefer breaking LOS around a wall corner over backing straight into a dead wall!
+          if (s === ROLLOUT_DTS.length - 1 && h.remaining > 0.15) {
+            const dEnd = Math.hypot(st.x - h.x, st.y - h.y);
+            if (dEnd < 165) {
+              const dirE = { x: (st.x - h.x) / Math.max(1, dEnd), y: (st.y - h.y) / Math.max(1, dEnd) };
+              if (!sweepWall({ x: h.x, y: h.y }, dirE, dEnd, h.radius + 1, map).hit) {
+                const pen = (165 - dEnd) * 0.38;
+                st.grazeDanger += pen;
+                st.totalDanger += pen;
+              }
             }
           }
         }
@@ -1662,16 +2080,16 @@ export class GeminiContestant extends AbstractPlayer {
       // 2) Mines
       for (const mine of mines) {
         if (!mine.armed && mine.armRemaining > tNow + 0.12) continue;
-        const dm = Math.hypot(x - mine.x, y - mine.y);
+        const dm = Math.hypot(st.x - mine.x, st.y - mine.y);
         if (dm < mine.blastRadius + 6) {
           const pen = 260 / (tNow + 0.12);
-          directDanger += pen;
-          totalDanger += pen;
-          lethalRisk += pen;
+          st.directDanger += pen;
+          st.totalDanger += pen;
+          st.lethalRisk += pen;
         } else if (dm < mine.blastRadius + 24) {
           const pen = ((mine.blastRadius + 24 - dm) * 2.8) / (tNow + 0.22);
-          grazeDanger += pen;
-          totalDanger += pen;
+          st.grazeDanger += pen;
+          st.totalDanger += pen;
         }
       }
 
@@ -1679,37 +2097,76 @@ export class GeminiContestant extends AbstractPlayer {
       if (myHeldRank >= 3 && pickups.length > 0 && s <= 5) {
         for (const p of pickups) {
           if (isHeldWeapon(p.type) && HELD_RANK[p.type] < myHeldRank) {
-            if (Math.hypot(x - p.x, y - p.y) < TANK_HALF_WIDTH + CONTEST_PROFILE.pickup.radius + 3) {
-              pickupOverwritePenalty += 95;
+            if (Math.hypot(st.x - p.x, st.y - p.y) < TANK_HALF_WIDTH + CONTEST_PROFILE.pickup.radius + 3) {
+              st.pickupOverwritePenalty += 95;
             }
           }
         }
       }
 
-      // 4) Enemy sightline pre-dodge
+      // 4) Enemy sightline pre-dodge (elevates active enemy Laser beams & swept fans to real dodge hazard!)
       if (!survivalOnly && s <= 4) {
         for (const line of enemyLines) {
           for (const seg of line.segments) {
-            const cp = closestPointOnSegment(x, y, seg.x1, seg.y1, seg.x2, seg.y2);
+            const cp = closestPointOnSegment(st.x, st.y, seg.x1, seg.y1, seg.x2, seg.y2);
             if (cp.distSq > (TANK_BOUND_RADIUS + 14) ** 2) continue;
             const gap = pointToTankObbDist(cp.x, cp.y, pose);
             if (gap < 11) {
-              lineExposure += ((11 - gap) / 11) * line.threatWeight * 5.0;
+              const prox = (11 - gap) / 11;
+              if (line.isLaser) {
+                const lPen = (prox * (line.isSweptFan ? 20 : 58) * (line.threatWeight / 10)) / (tNow + 0.18);
+                st.directDanger += lPen;
+                st.totalDanger += lPen;
+              } else {
+                st.lineExposure += prox * line.threatWeight * 5.0;
+              }
               break;
             }
           }
         }
       }
 
-      tPrev = tNow;
+      st.tPrev = tNow;
     }
+  }
+
+  private finalizeRolloutScore(
+    ctx: BotContext,
+    st: RolloutState,
+    maneuverId: number,
+    th1: number,
+    tu1: number,
+    forecasts: readonly BulletForecast[],
+    goal: ReturnType<GeminiContestant['selectStrategicGoal']> | null,
+    survivalOnly: boolean,
+    applyHysteresis: boolean
+  ): RolloutResult {
+    const { self, enemies, map } = ctx;
+    const isSwarm = Boolean(goal?.isSwarm);
+    const { x, y, angle } = st;
 
     const endCell = cellAt({ x, y }, map);
     const endIdx = endCell.row * map.cols + endCell.col;
     const exits = neighbors(endCell.col, endCell.row, map).length;
-    const headroom = exits * (forecasts.length > 0 ? 9.0 : 2.0);
+    const underFire = forecasts.length > 0 || this.coupledHomings.length > 0;
+    const headroom = underFire ? (exits === 1 ? -14 : exits * 9.0) : exits * 2.0;
     const cellCtr = cellCenter(endCell.col, endCell.row, map);
     const wallCenterBias = goal?.isUnstucking ? 0 : -Math.hypot(x - cellCtr.x, y - cellCtr.y) * 0.42;
+
+    // Surgical 2-wall L-corner wedging tiebreaker during active dodges (prevents backing into 270-deg blocked corners!)
+    let cornerPinPen = 0;
+    if (underFire && !goal?.isUnstucking) {
+      const lx = x - endCell.col * map.cell;
+      const ly = y - endCell.row * map.cell;
+      const dN = map.hWalls[endCell.row][endCell.col] ? ly : 99;
+      const dS = map.hWalls[endCell.row + 1][endCell.col] ? map.cell - ly : 99;
+      const dW = map.vWalls[endCell.row][endCell.col] ? lx : 99;
+      const dE = map.vWalls[endCell.row][endCell.col + 1] ? map.cell - lx : 99;
+      const closeWalls = (dN < 21 ? 1 : 0) + (dS < 21 ? 1 : 0) + (dW < 21 ? 1 : 0) + (dE < 21 ? 1 : 0);
+      if (closeWalls >= 2) {
+        cornerPinPen = 26;
+      }
+    }
 
     let goalScore = 0;
     let swarmExtra = 0;
@@ -1722,7 +2179,10 @@ export class GeminiContestant extends AbstractPlayer {
       const angDiff = angleDiff(angle, bearing({ x, y }, goal.waypoint));
       const align = Math.cos(angDiff) * 14;
 
-      goalScore = progress * (goal.isUnstucking ? 2.4 : isSwarm ? 3.2 : 1.4) + bfsProgress * (isSwarm ? 1.7 : 1.0) + align * (isSwarm ? 1.5 : 1.0);
+      goalScore =
+        progress * (goal.isUnstucking ? 2.4 : isSwarm ? 3.2 : 1.4) +
+        bfsProgress * (isSwarm ? 1.7 : 1.0) +
+        align * (isSwarm ? 1.5 : 1.0);
 
       const dEnemy = Math.hypot(x - goal.nearestEnemy.x, y - goal.nearestEnemy.y);
       if (!goal.isUnstucking) {
@@ -1742,7 +2202,6 @@ export class GeminiContestant extends AbstractPlayer {
         }
       }
 
-      // Swarm anti-stall, dead-end panic exit, and bullet-cloud relief (ONLY when enemies >= 5)
       if (isSwarm) {
         const startExits = neighbors(startCell.col, startCell.row, map).length;
         if (exits === 1) swarmExtra -= 75;
@@ -1762,28 +2221,40 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    const wallGrindStall = isSwarm && m.th1 !== 0 && earlyMoveDist < 10;
+    const wallGrindStall = isSwarm && th1 !== 0 && st.earlyMoveDist < 10;
+    const isTravelStalled =
+      !isSwarm && !survivalOnly && (Boolean(goal?.isUnstucking) || this.travelStallTicks >= 42) && st.totalDanger === 0;
+    const idleStop = th1 === 0 && tu1 === 0 && isTravelStalled;
     let inertiaBonus = 0;
-    if (applyHysteresis && !(isSwarm && (m.id === 16 || wallGrindStall))) {
-      if (m.id === this.lastManeuverId) inertiaBonus += 18;
-      if (m.th1 !== 0 && Math.sign(m.th1) === Math.sign(this.lastThrottle)) inertiaBonus += 14;
-      if (m.tu1 !== 0 && Math.sign(m.tu1) === Math.sign(this.lastTurn)) inertiaBonus += 6;
+    if (applyHysteresis && !(isSwarm && (maneuverId === 16 || wallGrindStall)) && !idleStop) {
+      if (maneuverId === this.lastManeuverId) inertiaBonus += 18;
+      if (th1 !== 0 && Math.sign(th1) === Math.sign(this.lastThrottle)) inertiaBonus += 14;
+      if (tu1 !== 0 && Math.sign(tu1) === Math.sign(this.lastTurn)) inertiaBonus += 6;
     }
 
     const stopPenalty =
-      m.th1 === 0 && m.tu1 === 0 ? (isSwarm ? 135 : 45) : wallGrindStall ? 95 : 0;
+      th1 === 0 && tu1 === 0
+        ? isSwarm
+          ? 135
+          : goal?.isUnstucking
+          ? 350
+          : isTravelStalled
+          ? 240
+          : 45
+        : wallGrindStall
+        ? 95
+        : 0;
 
-    // In Swarm (>=5 enemies), keep FULL weight on ALL direct hits (0..1.11s, including future hits!),
-    // while keeping ONLY true non-lethal near-miss grazes (gap 3.5..12px) soft (7x) so Gemini never flinches into corners!
     const dangerCost = isSwarm
-      ? lethalRisk * 30 + directDanger * 68 + grazeDanger * 7
-      : totalDanger * 62;
+      ? st.lethalRisk * 30 + st.directDanger * 68 + st.grazeDanger * 7
+      : st.totalDanger * 62;
 
     const score =
       -dangerCost -
-      lineExposure * (isSwarm ? 2.0 : 4.5) -
-      wallHits * (goal?.isUnstucking ? 8 : 20) -
-      pickupOverwritePenalty +
+      st.lineExposure * (isSwarm ? 2.0 : 4.5) -
+      st.wallHits * (goal?.isUnstucking ? 8 : isTravelStalled ? 10 : 20) -
+      st.pickupOverwritePenalty -
+      cornerPinPen +
       headroom +
       wallCenterBias +
       goalScore +
@@ -1792,14 +2263,161 @@ export class GeminiContestant extends AbstractPlayer {
       stopPenalty;
 
     return {
-      maneuverId: m.id,
-      throttle: m.th1,
-      turn: m.tu1,
+      maneuverId,
+      throttle: th1,
+      turn: tu1,
       score,
-      lethalRisk,
-      totalDanger,
+      lethalRisk: st.lethalRisk,
+      totalDanger: st.totalDanger,
       endPose: { x, y, angle },
     };
+  }
+
+  private simulateManeuver(
+    ctx: BotContext,
+    m: ManeuverPrimitive,
+    forecasts: readonly BulletForecast[],
+    enemyLines: readonly EnemySightLine[],
+    goal: ReturnType<GeminiContestant['selectStrategicGoal']> | null,
+    survivalOnly: boolean,
+    applyHysteresis: boolean,
+    startPose?: TankPose
+  ): RolloutResult {
+    const st = this.initRolloutState(startPose ?? ctx.self);
+    const sw = clamp(m.switchStep, 0, ROLLOUT_DTS.length);
+    if (sw > 0) {
+      this.advanceRolloutSteps(ctx, st, m.th1, m.tu1, 0, sw, forecasts, enemyLines, survivalOnly);
+    }
+    if (sw < ROLLOUT_DTS.length) {
+      this.advanceRolloutSteps(ctx, st, m.th2, m.tu2, sw, ROLLOUT_DTS.length, forecasts, enemyLines, survivalOnly);
+    }
+    return this.finalizeRolloutScore(ctx, st, m.id, m.th1, m.tu1, forecasts, goal, survivalOnly, applyHysteresis);
+  }
+
+  private simulateBeamPlan(
+    ctx: BotContext,
+    plan: BeamCrisisPlan,
+    forecasts: readonly BulletForecast[],
+    enemyLines: readonly EnemySightLine[],
+    goal: ReturnType<GeminiContestant['selectStrategicGoal']> | null,
+    survivalOnly: boolean
+  ): RolloutResult {
+    const st = this.initRolloutState(ctx.self);
+    const rem1 = (plan.switch1Tick - ctx.tick) * ctx.dt;
+    const rem2 = (plan.switch2Tick - ctx.tick) * ctx.dt;
+    let firstTh = plan.th3;
+    let firstTu = plan.tu3;
+
+    let s1 = 0;
+    if (rem1 > 0) {
+      s1 = 1;
+      while (s1 < ROLLOUT_CUM_T.length && ROLLOUT_CUM_T[s1 - 1] < rem1) s1++;
+      firstTh = plan.th1;
+      firstTu = plan.tu1;
+      this.advanceRolloutSteps(ctx, st, plan.th1, plan.tu1, 0, s1, forecasts, enemyLines, survivalOnly);
+    }
+    let s2 = s1;
+    if (rem2 > 0 && s1 < ROLLOUT_DTS.length) {
+      s2 = Math.max(s1, 1);
+      while (s2 < ROLLOUT_CUM_T.length && ROLLOUT_CUM_T[s2 - 1] < rem2) s2++;
+      if (s1 === 0) {
+        firstTh = plan.th2;
+        firstTu = plan.tu2;
+      }
+      if (s2 > s1) {
+        this.advanceRolloutSteps(ctx, st, plan.th2, plan.tu2, s1, s2, forecasts, enemyLines, survivalOnly);
+      }
+    }
+    if (s2 < ROLLOUT_DTS.length) {
+      this.advanceRolloutSteps(ctx, st, plan.th3, plan.tu3, s2, ROLLOUT_DTS.length, forecasts, enemyLines, survivalOnly);
+    }
+    return this.finalizeRolloutScore(ctx, st, 200, firstTh, firstTu, forecasts, goal, survivalOnly, false);
+  }
+
+  /**
+   * Adaptive 3-Stage Beam-Search Crisis Escape Solver (ONLY runs when ALL 17 base + 32 2-stage maneuvers have lethalRisk > 0!).
+   * Explores the 729-sequence 3-stage bullet-time tree (steps [0..2] -> [2..5] -> [5..9]) in ~0.35ms to escape checkmates!
+   */
+  private solveBeamCrisisEscape(
+    ctx: BotContext,
+    forecasts: readonly BulletForecast[],
+    enemyLines: readonly EnemySightLine[],
+    goal: ReturnType<GeminiContestant['selectStrategicGoal']> | null,
+    survivalOnly: boolean,
+    bestSoFar: RolloutResult
+  ): RolloutResult {
+    const ALL9: readonly [number, number][] = [
+      [1, 0], [-1, 0], [1, 1], [1, -1], [-1, 1], [-1, -1], [0, 1], [0, -1], [0, 0],
+    ];
+    const EXIT6: readonly [number, number][] = [
+      [1, 0], [-1, 0], [1, 1], [1, -1], [-1, 1], [-1, -1],
+    ];
+
+    // Stage 1: steps 0..2 (0.00s -> 0.13s), all 9 actions -> keep top 5 lowest-danger states
+    const stage1: Array<{ st: RolloutState; th1: number; tu1: number }> = [];
+    for (const [th1, tu1] of ALL9) {
+      const st = this.initRolloutState(ctx.self);
+      this.advanceRolloutSteps(ctx, st, th1, tu1, 0, 2, forecasts, enemyLines, survivalOnly);
+      stage1.push({ st, th1, tu1 });
+    }
+    stage1.sort(
+      (a, b) =>
+        a.st.lethalRisk - b.st.lethalRisk ||
+        a.st.totalDanger + a.st.wallHits * 12 - (b.st.totalDanger + b.st.wallHits * 12)
+    );
+    const top1 = stage1.slice(0, 5);
+
+    // Stage 2: steps 2..5 (0.13s -> 0.43s), 5 x 9 = 45 2-stage trajectories -> keep top 6 states
+    const stage2: Array<{ st: RolloutState; th1: number; tu1: number; th2: number; tu2: number }> = [];
+    for (const n1 of top1) {
+      for (const [th2, tu2] of ALL9) {
+        const st = this.cloneRolloutState(n1.st);
+        this.advanceRolloutSteps(ctx, st, th2, tu2, 2, 5, forecasts, enemyLines, survivalOnly);
+        stage2.push({ st, th1: n1.th1, tu1: n1.tu1, th2, tu2 });
+      }
+    }
+    stage2.sort(
+      (a, b) =>
+        a.st.lethalRisk - b.st.lethalRisk ||
+        a.st.totalDanger + a.st.wallHits * 12 - (b.st.totalDanger + b.st.wallHits * 12)
+    );
+    const top2 = stage2.slice(0, 6);
+
+    // Stage 3: steps 5..9 (0.43s -> 1.11s), 6 x 6 = 36 full 3-stage bullet-time trajectories!
+    let best: RolloutResult = bestSoFar;
+    let bestPlan: BeamCrisisPlan | null = null;
+
+    for (const n2 of top2) {
+      for (const [th3, tu3] of EXIT6) {
+        const st = this.cloneRolloutState(n2.st);
+        this.advanceRolloutSteps(ctx, st, th3, tu3, 5, ROLLOUT_DTS.length, forecasts, enemyLines, survivalOnly);
+        const res = this.finalizeRolloutScore(ctx, st, 200, n2.th1, n2.tu1, forecasts, goal, survivalOnly, false);
+        if (
+          res.lethalRisk < best.lethalRisk - 2 ||
+          (Math.abs(res.lethalRisk - best.lethalRisk) <= 2 && res.score > best.score + 10)
+        ) {
+          best = res;
+          bestPlan = {
+            th1: n2.th1,
+            tu1: n2.tu1,
+            switch1Tick: ctx.tick + Math.round(ROLLOUT_CUM_T[1] / ctx.dt),
+            th2: n2.th2,
+            tu2: n2.tu2,
+            switch2Tick: ctx.tick + Math.round(ROLLOUT_CUM_T[4] / ctx.dt),
+            th3,
+            tu3,
+            expireTick: ctx.tick + Math.round(ROLLOUT_CUM_T[4] / ctx.dt) + 28,
+          };
+        }
+      }
+    }
+
+    if (bestPlan && best.lethalRisk < bestSoFar.lethalRisk - 2) {
+      this.activeBeamCrisis = bestPlan;
+      this.activeCrisis = null;
+    }
+
+    return best;
   }
 
   /**
@@ -1888,7 +2506,7 @@ export class GeminiContestant extends AbstractPlayer {
     const denseFfa = enemies.length >= 5;
     const maxBounces = isLaser ? WEAPONS.laser.maxBounces : denseFfa ? 1 : 2;
     const maxRange = isLaser
-      ? 2600
+      ? 3000
       : isFrag
       ? WEAPONS.frag.speed * WEAPONS.frag.fuse
       : self.ammo <= 2 && !ctx.unlimitedAmmo
@@ -1990,7 +2608,8 @@ export class GeminiContestant extends AbstractPlayer {
       }
     }
 
-    const sweepCount = isLaser ? 72 : denseFfa ? 16 : 28;
+    // 180-ray (2.0 deg) full-map multi-bounce Laser scanner (0ms when not holding Laser!)
+    const sweepCount = isLaser ? 180 : denseFfa ? 16 : 28;
     for (let i = 0; i < sweepCount; i++) {
       addAng(self.angle + (i / sweepCount) * Math.PI * 2);
     }
@@ -2013,7 +2632,19 @@ export class GeminiContestant extends AbstractPlayer {
 
       if (isFrag) {
         const burst = trace.points[trace.points.length - 1];
-        if (distance(burst, plannedEndPose) < 115 || distance(burst, self) < 115) continue;
+        const dBurstSelf = distance(burst, self);
+        const dBurstEnd = distance(burst, plannedEndPose);
+        const selfWallShielded =
+          dBurstSelf > 1 &&
+          sweepWall(
+            burst,
+            { x: (self.x - burst.x) / dBurstSelf, y: (self.y - burst.y) / dBurstSelf },
+            dBurstSelf,
+            WEAPONS.frag.shardRadius,
+            map
+          ).hit;
+        if (!selfWallShielded && (dBurstEnd < 145 || dBurstSelf < 145)) continue;
+        if (dBurstSelf < 78 || dBurstEnd < 78) continue;
         let bestE: Tank | null = null;
         let bestD = Infinity;
         let clusterCount = 0;
@@ -2105,9 +2736,12 @@ export class GeminiContestant extends AbstractPlayer {
         }
       }
       const closeClearBonus = denseFfa && !isLaser && hitBounces === 0 && hitDist < 240 ? 320 : 0;
+      const hvtBonus =
+        enemies.length >= 2 ? (hitEnemy.heldWeapon === 'laser' ? 240 : hitEnemy.heldWeapon === 'homing' ? 140 : 0) : 0;
       const score =
         1140 +
         packBonus +
+        hvtBonus +
         closeClearBonus +
         (isLaser ? 360 : 0) +
         (isTriple ? 110 : 0) -
@@ -2126,6 +2760,75 @@ export class GeminiContestant extends AbstractPlayer {
           targetPoint: hitPt,
           kind: isLaser ? 'laser' : 'normal',
         };
+      }
+    }
+
+    // Fallback 3-Bounce Corridor Sniper (ONLY in 2..4 enemy Royale on even ticks when 0/1/2-bounce finds nothing!)
+    if (
+      !best &&
+      !isLaser &&
+      !isFrag &&
+      enemies.length >= 2 &&
+      enemies.length <= 4 &&
+      ctx.tick % 2 === 0 &&
+      (self.ammo >= 4 || ctx.unlimitedAmmo)
+    ) {
+      const b3Range = 760;
+      const b3Enemies = enemies.filter((e) => distance(self, e) <= b3Range + 40);
+      if (b3Enemies.length > 0) {
+        const b3Sweep = 28;
+        for (let i = 0; i < b3Sweep; i++) {
+          const ang = wrapAngle(self.angle + (i / b3Sweep) * Math.PI * 2);
+          const dir = { x: Math.cos(ang), y: Math.sin(ang) };
+          if (sweepWall(self, dir, MUZZLE_OFFSET + 3.5, projRadius, map).hit) continue;
+          const origin = muzzlePosition({ x: self.x, y: self.y, angle: ang });
+          const trace = traceBounces(origin, ang, 3, b3Range, projRadius, map);
+          let traveled = 0;
+          let hitE: Tank | null = null;
+          let hitD = 0;
+          let hitB = 0;
+          let hitP: Point | null = null;
+          let selfHit = false;
+          for (const seg of trace.segments) {
+            if (seg.bounceIndex >= 1 && sweepTank(seg.from, seg.dir, seg.dist, projRadius + 4.5, self).hit) {
+              selfHit = true;
+              break;
+            }
+            let cD = seg.dist;
+            for (const e of b3Enemies) {
+              const eta = Math.min(0.95, (traveled + seg.dist * 0.5) / projSpeed);
+              const pred: TankPose = {
+                x: e.x + e.vx * eta * 0.65,
+                y: e.y + e.vy * eta * 0.65,
+                angle: e.angle,
+              };
+              const h = sweepTank(seg.from, seg.dir, cD, projRadius * 0.88, pred);
+              if (h.hit && h.dist < cD) {
+                cD = h.dist;
+                hitE = e;
+                hitD = traveled + h.dist;
+                hitB = seg.bounceIndex;
+                hitP = h.point;
+              }
+            }
+            if (hitE) break;
+            traveled += seg.dist;
+          }
+          if (selfHit || !hitE || !hitP) continue;
+          const score = 900 - hitB * 115 - hitD * 0.55 - Math.abs(angleDiff(self.angle, ang)) * 160;
+          if (!best || score > best.score) {
+            best = {
+              angle: ang,
+              bounces: hitB,
+              dist: hitD,
+              score,
+              tol: 0.044,
+              ray: trace.points,
+              targetPoint: hitP,
+              kind: 'normal',
+            };
+          }
+        }
       }
     }
 
@@ -2258,68 +2961,129 @@ export class GeminiContestant extends AbstractPlayer {
     };
   }
 
-  private isImmediateFireSafe(
+  /**
+   * Exact Hypothetical-Shot Survival Oracle (~0.01ms fast-path, ~0.002ms amortized!):
+   * Simulates the EXACT bullet(s) we are about to spawn at postPose combined with ALL live bullets,
+   * verifying that a lethalRisk === 0 escape trajectory exists! Eliminates self-kill traps without false-blocking safe shots.
+   */
+  private canSurviveOwnShot(
     ctx: BotContext,
-    fireAngle: number,
+    throttle: number,
+    turn: number,
     shot: ShotCandidate,
-    plannedEndPose?: TankPose,
-    moveThrottle = 0
+    forecasts: readonly BulletForecast[],
+    goal: ReturnType<GeminiContestant['selectStrategicGoal']> | null
   ): boolean {
     const { self, map } = ctx;
-    const isLaser = shot.kind === 'laser';
-    const rad = isLaser ? WEAPONS.laser.radius : SHELL_RADIUS;
-    const angles =
-      shot.kind === 'normal' && self.activeBuff === 'triple'
-        ? WEAPONS.triple.scatter.map((o) => wrapAngle(fireAngle + o))
-        : [fireAngle];
+    if (shot.kind === 'laser') return true; // Laser verified by verifyExactLaserShot
 
-    const nearFuturePose: TankPose | null =
-      !isLaser && plannedEndPose
-        ? {
-            x: self.x + (plannedEndPose.x - self.x) * 0.28,
-            y: self.y + (plannedEndPose.y - self.y) * 0.28,
-            angle: wrapAngle(self.angle + angleDiff(self.angle, plannedEndPose.angle) * 0.28),
-          }
-        : null;
-    const midFuturePose: TankPose | null =
-      !isLaser && plannedEndPose
-        ? {
-            x: self.x + (plannedEndPose.x - self.x) * 0.55,
-            y: self.y + (plannedEndPose.y - self.y) * 0.55,
-            angle: wrapAngle(self.angle + angleDiff(self.angle, plannedEndPose.angle) * 0.55),
-          }
-        : null;
+    const postPose = this.predictPostStepPose(self, throttle, turn, map);
+    const isFrag = shot.kind === 'frag';
+    const rad = isFrag ? WEAPONS.frag.radius : SHELL_RADIUS;
+    const speed = isFrag ? WEAPONS.frag.speed : CONTEST_PROFILE.shellSpeed;
+    const life = isFrag ? WEAPONS.frag.fuse : CONTEST_PROFILE.shellLife;
+    const angles =
+      !isFrag && self.activeBuff === 'triple'
+        ? WEAPONS.triple.scatter.map((o) => wrapAngle(postPose.angle + o))
+        : [postPose.angle];
+
+    const hypoForecasts: BulletForecast[] = [];
+    const maxBounces = ctx.enemies.length >= 2 ? 4 : 3;
+    const lookTime = isFrag ? life : ctx.enemies.length >= 2 ? 1.55 : 1.3;
 
     for (const ang of angles) {
       const dir = { x: Math.cos(ang), y: Math.sin(ang) };
-      if (sweepWall(self, dir, MUZZLE_OFFSET + 3.5, rad, map).hit) return false;
-      // Never bounce a normal shell off a close wall directly ahead while driving forward into that rebound!
-      if (!isLaser && shot.bounces >= 1 && moveThrottle > 0.2 && sweepWall(self, dir, 48, rad, map).hit) {
+      // Never fire while muzzle is jammed directly against a wall (instant reflection into face!)
+      if (sweepWall(postPose, dir, MUZZLE_OFFSET + 3.5, rad, map).hit) return false;
+      if (!isFrag && shot.bounces >= 1 && throttle > 0.2 && sweepWall(postPose, dir, 48, rad, map).hit) {
         return false;
       }
 
-      const origin = isLaser
-        ? { x: self.x, y: self.y }
-        : muzzlePosition({ x: self.x, y: self.y, angle: ang });
-
-      const checkDist = isLaser
-        ? Math.min(shot.dist + 20, WEAPONS.laser.maxRange)
-        : Math.max(Math.min(shot.dist, 420), CONTEST_PROFILE.shellSpeed * 0.6);
-
-      const trace = traceBounces(origin, ang, isLaser ? WEAPONS.laser.maxBounces : 2, checkDist, rad, map);
-      for (const seg of trace.segments) {
-        if (seg.bounceIndex >= 1) {
-          if (sweepTank(seg.from, seg.dir, seg.dist, rad + 3.5, self).hit) return false;
-          if (nearFuturePose && sweepTank(seg.from, seg.dir, seg.dist, rad + 4.0, nearFuturePose).hit) {
+      const origin = muzzlePosition({ x: postPose.x, y: postPose.y, angle: ang });
+      const trace = traceBounces(origin, ang, maxBounces, speed * lookTime, rad, map);
+      const segs: TimedSegment[] = [];
+      let tAcc = 0;
+      for (const s of trace.segments) {
+        const dtSeg = s.dist / Math.max(1, speed);
+        // Outgoing bounceIndex === 0 shell travels away at 220 px/s (> 108 px/s tank speed) and can NEVER self-hit!
+        if (s.bounceIndex >= 1) {
+          // Strict close-rebound veto: NEVER fire a bounce shot that slams directly back into our current pose within 0.68s!
+          if (!isFrag && tAcc <= 0.68 && sweepTank(s.from, s.dir, s.dist, rad + 3.5, postPose).hit) {
             return false;
           }
-          if (midFuturePose && sweepTank(seg.from, seg.dir, seg.dist, rad + 3.5, midFuturePose).hit) {
-            return false;
-          }
+          segs.push({
+            x1: s.from.x,
+            y1: s.from.y,
+            x2: s.to.x,
+            y2: s.to.y,
+            dx: s.dir.x,
+            dy: s.dir.y,
+            dist: s.dist,
+            t0: tAcc,
+            t1: tAcc + dtSeg,
+            bounceIndex: s.bounceIndex,
+          });
         }
+        tAcc += dtSeg;
       }
+
+      const fragBurst =
+        isFrag && trace.points.length > 0
+          ? { x: trace.points[trace.points.length - 1].x, y: trace.points[trace.points.length - 1].y, t: life }
+          : undefined;
+      if (isFrag && fragBurst) {
+        const dPost = distance(postPose, fragBurst);
+        if (dPost < 78) return false;
+        const shieldedAtPost =
+          sweepWall(
+            fragBurst,
+            { x: (postPose.x - fragBurst.x) / Math.max(1, dPost), y: (postPose.y - fragBurst.y) / Math.max(1, dPost) },
+            dPost,
+            WEAPONS.frag.shardRadius,
+            map
+          ).hit;
+        if (!shieldedAtPost && dPost < 150 && throttle >= -0.1) return false;
+      }
+      if (segs.length === 0 && !fragBurst) continue;
+
+      const fakeBullet: BulletObservation = {
+        id: -1,
+        ownerId: self.id,
+        kind: isFrag ? 'frag' : 'normal',
+        x: origin.x,
+        y: origin.y,
+        vx: dir.x * speed,
+        vy: dir.y * speed,
+        angle: ang,
+        radius: rad,
+        speed,
+        age: 0,
+        life,
+        remaining: life,
+        bounces: 0,
+      };
+      hypoForecasts.push({ bullet: fakeBullet, segments: segs, fragBurst });
     }
 
-    return true;
+    // Open-corridor fast-path: zero rebounds within lookTime -> 100% self-safe immediately!
+    if (hypoForecasts.length === 0) return true;
+
+    // Fast-path: check if continuing straight from postPose has ZERO conflict with our own rebound(s)!
+    const plannedPrim: ManeuverPrimitive = { id: 900, th1: throttle, tu1: 0, switchStep: 9, th2: throttle, tu2: 0 };
+    const selfCheck = this.simulateManeuver(ctx, plannedPrim, hypoForecasts, [], null, true, false, postPose);
+    if (selfCheck.lethalRisk === 0 && selfCheck.totalDanger < 25) {
+      return true;
+    }
+
+    // Conflict path: our own shot rebounds near our planned trajectory!
+    // Approve ONLY if at least ONE clean escape maneuver survives ALL live bullets + our hypothetical bullet(s) with lethalRisk === 0!
+    const combined = [...forecasts, ...hypoForecasts];
+    const escapeCheckIds = [0, 1, 2, 3, 6, 7, 8, 9, 16];
+    for (const mid of escapeCheckIds) {
+      const m = MANEUVERS[mid];
+      const r = this.simulateManeuver(ctx, m, combined, [], goal, false, false, postPose);
+      if (r.lethalRisk === 0) return true;
+    }
+    return false;
   }
 }

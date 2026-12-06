@@ -162,9 +162,20 @@ body,
 }
 
 .mode-title {
-  font-size: 18px;
+  font-size: 17.5px;
   font-weight: 800;
   color: var(--ink-dark);
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.mode-icons-extra {
+  font-size: 12px;
+  font-weight: 800;
+  color: #555966;
+  background: #ecebe4;
+  padding: 3px 8px;
+  border-radius: 999px;
 }
 
 .mode-desc {
@@ -378,9 +389,47 @@ body,
 }
 
 .lineup-name {
-  font-size: 16px;
+  font-size: clamp(13.5px, 1.4vw, 16px);
   font-weight: 800;
   text-align: center;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.25;
+}
+
+.lineup-grid.swarm-lineup {
+  grid-template-columns: repeat(5, minmax(96px, 148px));
+  gap: 10px;
+  margin: 20px 0 22px;
+  max-height: 58vh;
+  overflow-y: auto;
+  padding: 4px;
+}
+
+.lineup-grid.swarm-lineup .lineup-card {
+  padding: 10px 8px;
+  gap: 7px;
+}
+
+.lineup-grid.swarm-lineup .lineup-icon-box {
+  width: 58px;
+  height: 58px;
+}
+
+.lineup-grid.swarm-lineup .lineup-name {
+  font-size: 12.5px;
+}
+
+.lineup-card.hero-card {
+  border: 2px solid #8f44d8;
+  box-shadow: 0 0 18px rgba(143, 68, 216, 0.35);
+}
+
+@media (max-width: 780px) {
+  .lineup-grid.swarm-lineup {
+    grid-template-columns: repeat(4, minmax(72px, 1fr));
+    gap: 8px;
+  }
 }
 
 .lineup-tier {
@@ -392,7 +441,37 @@ body,
 /* ==================== Final Stats Table (1:1 Match to 全场数据) ==================== */
 .stats-wrap {
   width: min(980px, 100%);
-  margin-top: 28px;
+  margin-top: 24px;
+}
+
+.stats-scroll {
+  max-height: 58vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
+.stats-player-cell {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  text-align: left;
+  padding-left: 8px;
+  min-width: 0;
+}
+
+.stats-player-cell span {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stats-rank {
+  font-size: 13px;
+  font-weight: 800;
+  color: #8f95a6;
+  min-width: 24px;
+  flex-shrink: 0;
 }
 
 .stats-header,
@@ -435,14 +514,6 @@ body,
   border-radius: 2px;
 }
 
-.stats-player-cell {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  text-align: left;
-  padding-left: 8px;
-}
-
 .stats-icon-badge {
   width: 44px;
   height: 44px;
@@ -476,9 +547,21 @@ body,
 @media (max-width: 720px) {
   .stats-header,
   .stats-row {
-    grid-template-columns: 1.9fr 0.65fr 0.65fr 0.65fr 0.8fr;
-    font-size: 14px;
-    padding: 10px 12px;
+    grid-template-columns: 2.2fr 0.6fr 0.6fr 0.6fr 0.72fr;
+    font-size: 13.5px;
+    padding: 10px 10px;
+    gap: 6px;
+  }
+  .stats-icon-badge {
+    width: 30px;
+    height: 30px;
+  }
+  .stats-player-cell {
+    gap: 8px;
+    padding-left: 6px;
+  }
+  .stats-score {
+    font-size: 19px;
   }
   .hide-sm {
     display: none;
@@ -505,26 +588,36 @@ body,
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: clamp(24px, 7vw, 110px);
+  gap: clamp(18px, 6vw, 96px);
+  width: min(860px, 100%);
 }
 
 .duel-side {
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 16px;
+  gap: 14px;
+  flex: 1;
+  min-width: clamp(104px, 22vw, 240px);
+  max-width: 280px;
+  text-align: center;
 }
 
 .duel-side-name {
-  font-size: clamp(20px, 2.6vw, 30px);
+  font-size: clamp(18px, 2.4vw, 28px);
   font-weight: 900;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  line-height: 1.2;
 }
 
 .duel-score-big {
-  font-size: clamp(54px, 8vw, 108px);
+  font-size: clamp(46px, 7.5vw, 102px);
   font-weight: 900;
-  letter-spacing: 0.08em;
+  letter-spacing: 0.06em;
   color: var(--ink-dark);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 /* ==================== 16:9 Live Arena Layout (1:1 Match to Video) ==================== */
@@ -675,13 +768,14 @@ body,
 /* Bottom Light HUD (exact video layout: Icon + Score + 10-bar Ammo + Full Name) */
 .bottom-hud {
   flex-shrink: 0;
-  height: clamp(106px, 19vh, 178px);
+  height: clamp(104px, 18.5vh, 174px);
   background: var(--bg-cream);
   display: flex;
   align-items: center;
   justify-content: space-evenly;
-  padding: 8px 16px 12px;
-  gap: 12px;
+  padding: 8px 12px 10px;
+  gap: clamp(6px, 1vw, 14px);
+  overflow: hidden;
 }
 
 .hud-slot {
@@ -689,7 +783,10 @@ body,
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: 240px;
   transition: opacity 0.2s ease;
 }
 
@@ -700,15 +797,18 @@ body,
 .hud-slot-top {
   display: flex;
   align-items: center;
-  gap: clamp(10px, 1.5vw, 18px);
+  justify-content: center;
+  gap: clamp(6px, 1.3vw, 16px);
+  max-width: 100%;
 }
 
 .hud-icon {
-  width: clamp(44px, 6.2vw, 76px);
-  height: clamp(44px, 6.2vw, 76px);
+  width: clamp(36px, 5.4vw, 72px);
+  height: clamp(36px, 5.4vw, 72px);
   display: flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .hud-icon svg {
@@ -717,7 +817,7 @@ body,
 }
 
 .hud-score {
-  font-size: clamp(28px, 3.6vw, 48px);
+  font-size: clamp(24px, 3.4vw, 46px);
   font-weight: 900;
   color: var(--ink-dark);
   min-width: 1ch;
@@ -733,13 +833,14 @@ body,
   display: flex;
   flex-direction: column;
   gap: 2.5px;
-  height: clamp(46px, 6.4vw, 76px);
+  height: clamp(40px, 5.8vw, 72px);
   justify-content: center;
+  flex-shrink: 0;
 }
 
 .ammo-seg {
-  width: clamp(12px, 1.4vw, 18px);
-  height: clamp(3px, 0.45vw, 5px);
+  width: clamp(10px, 1.3vw, 18px);
+  height: clamp(2.5px, 0.42vw, 5px);
   border-radius: 1.5px;
   background: #dbd9d1;
 }
@@ -753,9 +854,105 @@ body,
 }
 
 .hud-name {
-  font-size: clamp(11px, 1.25vw, 16px);
+  font-size: clamp(10.5px, 1.18vw, 15px);
   font-weight: 800;
   color: var(--ink-dark);
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  text-align: center;
+}
+
+/* 20-Tank Battle Royale Compact HUD */
+.bottom-hud.swarm-hud {
+  justify-content: space-between;
+  padding: 8px 18px;
+  gap: 16px;
+}
+
+.swarm-hero-slot {
+  flex: 0 0 auto;
+  max-width: none;
+  background: rgba(143, 68, 216, 0.08);
+  border: 1.5px solid rgba(143, 68, 216, 0.42);
+  border-radius: 12px;
+  padding: 6px 14px;
+}
+
+.swarm-alive-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.swarm-alive-label {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-muted);
+  letter-spacing: 0.05em;
+}
+
+.swarm-alive-num {
+  font-size: clamp(22px, 2.8vw, 36px);
+  font-weight: 900;
+  color: var(--accent-red);
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+
+.swarm-leaders {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1;
+  justify-content: flex-end;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.swarm-leader-chip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #ffffff;
+  border: 1px solid var(--border-cream);
+  border-radius: 10px;
+  padding: 5px 9px;
+  min-width: 0;
+}
+
+.swarm-leader-chip.dead {
+  opacity: 0.42;
+}
+
+.swarm-leader-chip.hero {
+  border-color: #8f44d8;
+}
+
+.swarm-leader-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.swarm-leader-name {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--ink-dark);
+  max-width: 78px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.swarm-leader-stat {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--ink-muted);
   white-space: nowrap;
 }
 
@@ -769,6 +966,52 @@ body,
   align-items: center;
   justify-content: center;
   gap: 14px;
+  overflow: hidden;
+}
+
+.side-right.swarm-kills {
+  justify-content: flex-start;
+  padding: 12px 8px;
+  gap: 7px;
+  overflow-y: auto;
+}
+
+.side-right.swarm-kills .kill-item {
+  width: 100%;
+  justify-content: space-between;
+  padding: 3px 6px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.04);
+  gap: 5px;
+}
+
+.side-right.swarm-kills .kill-item.hero {
+  background: rgba(143, 68, 216, 0.24);
+  border: 1px solid rgba(143, 68, 216, 0.65);
+}
+
+.side-right.swarm-kills .kill-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  flex-shrink: 0;
+}
+
+.side-right.swarm-kills .kill-tag {
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #cfd4e2;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex: 1;
+  min-width: 0;
+}
+
+.side-right.swarm-kills .kill-count {
+  font-size: 14px;
+  min-width: 18px;
+  text-align: right;
 }
 
 .kills-title {
@@ -850,11 +1093,24 @@ body,
   .side-right {
     flex-direction: row;
     padding: 6px 10px;
-    gap: 12px;
+    gap: 10px;
+    overflow-x: auto;
+    justify-content: flex-start;
+  }
+  .side-right.swarm-kills {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    padding: 6px 10px;
+  }
+  .side-right.swarm-kills .kill-item {
+    width: auto;
+    flex-shrink: 0;
   }
   .kills-title {
     margin-bottom: 0;
     font-size: 12px;
+    flex-shrink: 0;
   }
   .kill-badge {
     width: 26px;
@@ -865,8 +1121,30 @@ body,
     min-width: 14px;
   }
   .bottom-hud {
-    height: 86px;
-    padding: 4px 8px;
+    height: 84px;
+    padding: 4px 6px;
+    gap: 4px;
+  }
+  .hud-icon {
+    width: 30px;
+    height: 30px;
+  }
+  .hud-score {
+    font-size: 20px;
+  }
+  .ammo-bars {
+    height: 34px;
+    gap: 1.5px;
+  }
+  .ammo-seg {
+    width: 9px;
+    height: 2px;
+  }
+  .hud-name {
+    font-size: 10px;
+  }
+  .swarm-leaders {
+    display: none;
   }
 }
 

@@ -422,9 +422,11 @@ export class ArenaCanvasRenderer {
     }
 
     // 10) Floating name labels & held-weapon icons above tanks (drawn last so always crisp & readable)
-    for (const t of sim.getTanks()) {
+    const allTanks = sim.getTanks();
+    const isCrowded = allTanks.length > 6;
+    for (const t of allTanks) {
       if (!t.alive) continue;
-      this.renderTankLabel(ctx, t);
+      this.renderTankLabel(ctx, t, map.width, map.height, isCrowded);
     }
 
     // 11) Unlimited Ammo overdrive indicator (t >= 70s)
@@ -530,10 +532,18 @@ export class ArenaCanvasRenderer {
     ctx.restore();
   }
 
-  private renderTankLabel(ctx: CanvasRenderingContext2D, t: Tank): void {
+  private renderTankLabel(
+    ctx: CanvasRenderingContext2D,
+    t: Tank,
+    mapWidth: number,
+    mapHeight: number,
+    isCrowded: boolean
+  ): void {
     const hasBadge = t.heldWeapon !== null || t.activeBuff !== null;
-    const badgeY = t.y - 25;
-    const labelY = hasBadge ? t.y - 40 : t.y - 25;
+    const flipBelow = t.y < (hasBadge ? 54 : 38);
+    const badgeY = flipBelow ? t.y + 25 : t.y - 25;
+    const labelY = flipBelow ? (hasBadge ? t.y + 41 : t.y + 25) : hasBadge ? t.y - 40 : t.y - 25;
+    const clampedLabelY = Math.max(12, Math.min(mapHeight - 12, labelY));
 
     if (t.heldWeapon) {
       drawWeaponBadgeCanvas(ctx, t.heldWeapon, t.x, badgeY, 16, 0.96);
@@ -553,17 +563,38 @@ export class ArenaCanvasRenderer {
       drawWeaponBadgeCanvas(ctx, t.activeBuff, t.x, badgeY, 16, 0.96);
     }
 
+    const isHero = t.id === 'gemini4neon' || Boolean(t.isHuman);
     ctx.save();
-    ctx.font = '700 12.5px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
+    ctx.font = isCrowded
+      ? isHero
+        ? '800 11.5px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+        : '700 10px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+      : '700 12.5px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    // Crisp cream halo behind label matching video frames
-    ctx.lineWidth = 4;
-    ctx.strokeStyle = 'rgba(242, 241, 236, 0.92)';
-    ctx.lineJoin = 'round';
-    ctx.strokeText(t.shortName, t.x, labelY);
-    ctx.fillStyle = '#1f232e';
-    ctx.fillText(t.shortName, t.x, labelY);
+
+    const labelText = t.shortName;
+    const textW = ctx.measureText(labelText).width;
+    const padX = isCrowded && isHero ? 6 : 2;
+    const halfW = textW * 0.5 + padX;
+    const labelX = Math.max(halfW + 4, Math.min(mapWidth - halfW - 4, t.x));
+
+    if (isCrowded && isHero) {
+      // High-contrast hero pill so gemini4neon is unmistakable in 20-tank chaos!
+      ctx.fillStyle = 'rgba(143, 68, 216, 0.92)';
+      roundedRectPath(ctx, labelX - halfW, clampedLabelY - 8.5, halfW * 2, 17, 8.5);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(labelText, labelX, clampedLabelY + 0.5);
+    } else {
+      // Crisp cream halo behind label matching video frames
+      ctx.lineWidth = isCrowded ? 3.2 : 4;
+      ctx.strokeStyle = 'rgba(242, 241, 236, 0.92)';
+      ctx.lineJoin = 'round';
+      ctx.strokeText(labelText, labelX, clampedLabelY);
+      ctx.fillStyle = '#1f232e';
+      ctx.fillText(labelText, labelX, clampedLabelY);
+    }
     ctx.restore();
   }
 
