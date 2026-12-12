@@ -34,8 +34,9 @@ const TANK_COLL_R = 14; // circle approximation for wall push-out in predictions
 
 const SAMPLE_TICKS = 4;
 const SDT = SAMPLE_TICKS * DT; // 0.025s
-const K = 42; // samples → 1.4s horizon
+const K = 54; // samples → 1.8s horizon
 const MAXB = 120;
+const K_CROWD = 45;
 const SEG_STRIDE = 7;
 const MAX_SEGS = 16;
 const TAU = Math.PI * 2;
@@ -419,7 +420,11 @@ const MANEUVERS: ReadonlyArray<readonly [number, number, number, number, number]
   [0, 1, 9, 1, 0], [0, -1, 9, 1, 0], [0, 1, 9, -1, 0], [0, -1, 9, -1, 0],
   [1, 1, 8, 1, 0], [1, -1, 8, 1, 0], [-1, 1, 8, -1, 0], [-1, -1, 8, -1, 0],
   [1, 0, 10, -1, 0], [-1, 0, 10, 1, 0],
+  // fine-grained jinks / stutters / pivot-then-go (movement finesse)
+  [1, 1, 4, 1, 0], [1, -1, 4, 1, 0], [-1, 1, 4, -1, 0], [-1, -1, 4, -1, 0],
+  [1, 0, 5, -1, 0], [-1, 0, 5, 1, 0],
 ];
+const MANEUVERS_CROWD = 23;
 
 /**
  * Claude 5.5 Opus — predictive dodger + ricochet sniper.
@@ -468,6 +473,8 @@ export class Claude55OpusContestant extends AbstractPlayer {
   private stuckTicks = 0;
   private unstickUntil = 0;
   private unstickTurn = 1;
+  private unstickDir = 1;
+  private lastThrOut = 0;
   private lastX = 0;
   private lastY = 0;
   private heldSince = 0;
@@ -484,6 +491,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
   private dbgChosen = 0;
   private lastPlanId = -1;
   private evalSoft = 0;
+  private kEff = K;
 
   constructor() {
     super(CLAUDE55OPUS_META);
@@ -501,12 +509,15 @@ export class Claude55OpusContestant extends AbstractPlayer {
     this.stuckTicks = 0;
     this.unstickUntil = 0;
     this.unstickTurn = 1;
+    this.unstickDir = 1;
+    this.lastThrOut = 0;
     this.lastX = 0;
     this.lastY = 0;
     this.heldSince = 0;
     this.lastHeld = null;
     this.fragPrevDist = Infinity;
     this.lastPlanId = -1;
+    this.kEff = K;
   }
 
   // ───────────────────────── geometry helpers ─────────────────────────
@@ -601,7 +612,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
     const g = this.grid!;
     this.bN = 0;
     const s = this.segs;
-    const horizon = K * SDT;
+    const horizon = this.kEff * SDT;
     for (let i = 0; i < ctx.bullets.length && this.bN < MAXB; i++) {
       const b = ctx.bullets[i];
       if (b.capturedBy !== null) {
@@ -629,7 +640,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
       let seg = 0;
       let from = K + 1;
       let to = 0;
-      for (let k = 1; k <= K; k++) {
+      for (let k = 1; k <= this.kEff; k++) {
         const t = k * SDT;
         if (t > lifeLeft) break;
         if (own && b.age + t < grace) continue;
@@ -668,7 +679,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
     for (const cb of ctx.chargingBeams) {
       if (cb.ownerId === self.id) continue;
       const kk = Math.max(1, Math.round(cb.remaining / SDT));
-      if (kk > K) continue;
+      if (kk > this.kEff) continue;
       const pts: number[] = [];
       for (const p of cb.points) pts.push(p.x, p.y);
       this.beamK.push(kk);
@@ -699,7 +710,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
     let spd = thr >= 0 ? thr * SPEED : thr * REV_SPEED;
     let dA = turn * TURN_RATE * SDT;
     let dS = spd * SDT;
-    for (let k = 1; k <= K; k++) {
+    for (let k = 1; k <= this.kEff; k++) {
       if (k === k1) {
         spd = thr2 >= 0 ? thr2 * SPEED : thr2 * REV_SPEED;
         dA = turn2 * TURN_RATE * SDT;
@@ -731,7 +742,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
     let a = self.angle;
     let wi = 0;
     const nw = wps.length >> 1;
-    for (let k = 1; k <= K; k++) {
+    for (let k = 1; k <= this.kEff; k++) {
       let thr = 0;
       let turn = 0;
       while (wi < nw) {
@@ -779,7 +790,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
     let first = K + 1;
     let soft = 0;
     const bN = this.bN;
-    for (let k = 1; k <= K && k < first; k++) {
+    for (let k = 1; k <= this.kEff && k < first; k++) {
       const x = this.pX[k];
       const y = this.pY[k];
       const c = this.pC[k];
@@ -860,7 +871,8 @@ export class Claude55OpusContestant extends AbstractPlayer {
     let intentFirst = 0;
     let bestFirst = 0;
     let bestId = -1;
-    for (let i = -1; i < MANEUVERS.length; i++) {
+    const nMan = this.kEff === K ? MANEUVERS.length : MANEUVERS_CROWD;
+    for (let i = -1; i < nMan; i++) {
       const m = i < 0 ? null : MANEUVERS[i];
       const thr = m ? m[0] : ithr;
       const turn = m ? m[1] : iturn;
@@ -889,6 +901,8 @@ export class Claude55OpusContestant extends AbstractPlayer {
         bestFirst = first;
         bestId = i;
       }
+      // good-enough early exit: a fully clean, low-deviation dodge cannot be meaningfully beaten
+      if (nMan > MANEUVERS_CROWD && bestFirst > K && bestScore >= (K + 1) * 10 - 0.9) break;
     }
     // Closed-loop escape plans along BFS paths to nearby cells (around corners) when no clean option exists
     if (bestFirst <= K || bestScore < (K + 1) * 10 - 3) {
@@ -1191,7 +1205,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
         const rr = Math.floor(cells[i] / g.cols);
         const px = (cc + 0.5) * g.cell;
         const py = (rr + 0.5) * g.cell;
-        if (this.losClear(self.x, self.y, px, py, 13)) {
+        if (this.losClear(self.x, self.y, px, py, this.kEff === K ? 16 : 13)) {
           wx = px;
           wy = py;
           break;
@@ -1210,7 +1224,10 @@ export class Claude55OpusContestant extends AbstractPlayer {
     const diff = wrap(desired - self.angle);
     const ad = Math.abs(diff);
     const turn = clamp(diff * 5, -1, 1);
-    const thr = ad < 0.35 ? maxThr : ad < 0.9 ? 0.55 * maxThr : ad < 1.5 ? 0.15 : 0;
+    // smooth speed/turn coupling: keep momentum through bends instead of stop-and-pivot
+    const thr = this.kEff !== K
+      ? (ad < 0.35 ? maxThr : ad < 0.9 ? 0.55 * maxThr : ad < 1.5 ? 0.15 : 0)
+      : ad < 0.3 ? maxThr : clamp(1.15 * Math.cos(ad) - 0.1, 0, 1) * maxThr;
     return [thr, turn];
   }
 
@@ -1229,6 +1246,8 @@ export class Claude55OpusContestant extends AbstractPlayer {
     }
     const enemies = ctx.enemies;
 
+    // shorter horizon in crowded games keeps 20-tank frame time bounded
+    this.kEff = enemies.length > 5 ? K_CROWD : K;
     this.clearHazards();
     this.buildHazards(ctx);
 
@@ -1332,15 +1351,16 @@ export class Claude55OpusContestant extends AbstractPlayer {
       }
     }
 
-    // ── unstick ──
+    // ── unstick ── (reverse away while rotating the nose toward the desired heading)
     if (ctx.time < this.unstickUntil) {
-      ithr = -1;
+      ithr = -this.unstickDir;
       iturn = this.unstickTurn;
-    } else if (Math.abs(ithr) > 0.4 && moved < 0.15) {
+    } else if (Math.abs(this.lastThrOut) > 0.4 && Math.abs(ithr) > 0.4 && moved < 0.15) {
       this.stuckTicks++;
-      if (this.stuckTicks > 30) {
-        this.unstickUntil = ctx.time + 0.35;
-        this.unstickTurn = (ctx.tick & 1) ? 1 : -1;
+      if (this.stuckTicks > 18) {
+        this.unstickUntil = ctx.time + 0.3;
+        this.unstickDir = this.lastThrOut > 0 ? 1 : -1;
+        this.unstickTurn = iturn > 0.05 ? 1 : iturn < -0.05 ? -1 : (ctx.tick & 1) ? 1 : -1;
         this.stuckTicks = 0;
       }
     } else {
@@ -1348,8 +1368,17 @@ export class Claude55OpusContestant extends AbstractPlayer {
     }
 
     // ── safety layer ──
-    const [thr, turn] = this.chooseSafe(self, ithr, iturn);
-    mode += `|i${this.dbgIntent}|c${this.dbgChosen}|t${thr},${turn.toFixed(2)}|b${this.bN}`;
+    const [thr, turn, endangered] = this.chooseSafe(self, ithr, iturn);
+    // laser / railgun charging immobilises us: only start the charge if standing still is safe
+    if (specialFire && (held === 'laser' || held === 'railgun')) {
+      if (endangered || thr !== ithr || turn !== iturn) specialFire = false;
+      else if (this.bN > 0 || this.mineX.length > 0 || this.beamK.length > 0) {
+        this.simPoses(self, 0, 0);
+        this.evalPoses(3.0);
+        const need = Math.ceil(((held === 'laser' ? 0.35 : 0.45) + 0.2) / SDT);
+        if (this.evalFirst <= need) specialFire = false;
+      }
+    }
 
     // ── firing ──
     let fire = false;
@@ -1357,7 +1386,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
       fire = detonate && !this.prevFire;
     } else if (specialFire) {
       fire = true;
-    } else if (!held && enemies.length > 0 && self.fireCooldown <= DT + 1e-9 && (ctx.unlimitedAmmo || self.ammo > 0)) {
+    } else if (!held && self.magnetRemaining <= 0 && enemies.length > 0 && self.fireCooldown <= DT + 1e-9 && (ctx.unlimitedAmmo || self.ammo > 0)) {
       const na = self.angle + turn * TURN_RATE * DT;
       const spd = thr >= 0 ? thr * SPEED : thr * REV_SPEED;
       const nx = self.x + Math.cos(na) * spd * DT;
@@ -1379,6 +1408,7 @@ export class Claude55OpusContestant extends AbstractPlayer {
       void wantFire;
     }
     this.prevFire = fire;
+    this.lastThrOut = thr;
     return { throttle: thr, turn, fire, debug: { mode } };
   }
 
