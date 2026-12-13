@@ -231,6 +231,7 @@ export interface BotContext {
   readonly time: number;
   readonly dt: number;
   readonly unlimitedAmmo: boolean;
+  readonly friendlyFire?: boolean;
   readonly map: ReadonlyGameMap;
   readonly self: Tank;
   readonly tanks: readonly Tank[];

@@ -17,6 +17,13 @@ interface Particle {
   spin: number;
 }
 
+const TEAM_FACTION_COLORS: Readonly<Record<string, { stroke: string; label: string }>> = {
+  team_red: { stroke: '#ef4444', label: '红' },
+  team_blue: { stroke: '#3b82f6', label: '蓝' },
+  team_green: { stroke: '#10b981', label: '绿' },
+  team_gold: { stroke: '#f59e0b', label: '黄' },
+};
+
 export class ArenaCanvasRenderer {
   private canvas: HTMLCanvasElement;
   private ctx: CanvasRenderingContext2D;
@@ -238,6 +245,9 @@ export class ArenaCanvasRenderer {
           });
         }
       }
+    }
+    if (this.particles.length > 280) {
+      this.particles.splice(0, this.particles.length - 280);
     }
   }
 
@@ -723,6 +733,20 @@ export class ArenaCanvasRenderer {
       ctx.restore();
     }
 
+    // Faction team ring under tank (for Multi-Team Battle clarity)
+    const faction = t.team ? TEAM_FACTION_COLORS[t.team] : undefined;
+    if (faction) {
+      ctx.save();
+      ctx.strokeStyle = faction.stroke;
+      ctx.fillStyle = `${faction.stroke}22`;
+      ctx.lineWidth = 2.6;
+      ctx.beginPath();
+      ctx.arc(0, 0, 19.2, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+
     if (t.camoRemaining > 0) {
       ctx.globalAlpha = 0.52;
     }
@@ -769,12 +793,31 @@ export class ArenaCanvasRenderer {
     ctx.fill();
     ctx.stroke();
 
-    // Laika distinctive crimson cyber-eye indicator on turret
+    // Laika / Elite Laika distinctive cyber-eye indicator on turret
     if (t.isBoss) {
-      ctx.fillStyle = '#ff2a2a';
-      ctx.beginPath();
-      ctx.arc(1.2, 0, 2.3, 0, Math.PI * 2);
-      ctx.fill();
+      const isElite = t.id === 'elite_laika' || t.id.startsWith('elite_');
+      if (isElite) {
+        ctx.strokeStyle = '#fbbf24';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(-5.5, -4.2);
+        ctx.lineTo(-1.5, 0);
+        ctx.lineTo(-5.5, 4.2);
+        ctx.stroke();
+        ctx.fillStyle = '#fbbf24';
+        ctx.beginPath();
+        ctx.arc(1.5, 0, 2.9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.fillStyle = '#ffffff';
+        ctx.beginPath();
+        ctx.arc(1.9, -0.4, 1.1, 0, Math.PI * 2);
+        ctx.fill();
+      } else {
+        ctx.fillStyle = '#ff2a2a';
+        ctx.beginPath();
+        ctx.arc(1.2, 0, 2.3, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
 
     ctx.restore();
@@ -820,23 +863,34 @@ export class ArenaCanvasRenderer {
 
     const isHero =
       Boolean(t.isHuman) ||
-      (!t.isBoss && !t.id.startsWith('laika_ffa_') && !t.id.startsWith('hunter_'));
+      (!t.id.startsWith('laika_ffa_') &&
+        !t.id.startsWith('hunter_') &&
+        !t.id.startsWith('elite_ffa_') &&
+        !t.id.startsWith('elite_hunter_') &&
+        (!t.isBoss || t.id === 'elite_laika'));
+    const faction = t.team ? TEAM_FACTION_COLORS[t.team] : undefined;
     ctx.save();
     ctx.font = isCrowded
       ? isHero
         ? '800 11.5px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
-        : '700 10px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
+        : '700 9.5px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif'
       : '700 12.5px system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
 
-    const labelText = t.shortName;
+    const labelText = faction ? `[${faction.label}] ${t.shortName}` : t.shortName;
     const textW = ctx.measureText(labelText).width;
-    const padX = isCrowded && isHero ? 6 : 2;
+    const padX = (isCrowded && isHero) || faction ? 6 : 2;
     const halfW = textW * 0.5 + padX;
     const labelX = Math.max(halfW + 4, Math.min(mapWidth - halfW - 4, t.x));
 
-    if (isCrowded && isHero) {
+    if (faction) {
+      ctx.fillStyle = faction.stroke;
+      roundedRectPath(ctx, labelX - halfW, clampedLabelY - 8.5, halfW * 2, 17, 8.5);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.fillText(labelText, labelX, clampedLabelY + 0.5);
+    } else if (isCrowded && isHero) {
       ctx.fillStyle = t.color === '#ffffff' ? 'rgba(31, 35, 46, 0.92)' : t.color;
       roundedRectPath(ctx, labelX - halfW, clampedLabelY - 8.5, halfW * 2, 17, 8.5);
       ctx.fill();

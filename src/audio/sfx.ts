@@ -10,6 +10,7 @@ export class SoundEngine {
   public muted = false;
   private lastBounceTime = 0;
   private lastFireTime = 0;
+  private lastExplosionTime = 0;
 
   unlock(): void {
     if (typeof window === 'undefined') return;
@@ -230,6 +231,8 @@ export class SoundEngine {
   private playExplosion(intensity: number): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    if (now - this.lastExplosionTime < 0.032) return;
+    this.lastExplosionTime = now;
     const dur = 0.28 + intensity * 0.16;
 
     // White noise burst through lowpass filter

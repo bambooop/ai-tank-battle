@@ -513,6 +513,7 @@ export class TankSimulation {
         time: this.time,
         dt,
         unlimitedAmmo: this.unlimitedAmmo,
+        friendlyFire: this.friendlyFire,
         map: this.map,
         self: trueTankObs[i],
         tanks: observedTanks,
@@ -1623,23 +1624,21 @@ export class TankSimulation {
     }
 
     const myCell = cellAt(b, this.map);
+    const fromMissileField = bfsDistanceField(myCell, this.map);
     let bestTarget: MutableTank | null = null;
     let bestDist = Infinity;
-    let bestField: Int16Array | null = null;
 
     for (const e of enemies) {
       const ec = cellAt(e, this.map);
-      const field = bfsDistanceField(ec, this.map);
-      const steps = field[myCell.row * this.map.cols + myCell.col];
+      const steps = fromMissileField[ec.row * this.map.cols + ec.col];
       const metric = steps >= 0 ? steps * this.map.cell + distance(b, e) * 0.25 : Infinity;
       if (metric < bestDist) {
         bestDist = metric;
         bestTarget = e;
-        bestField = field;
       }
     }
 
-    if (!bestTarget || !bestField) return;
+    if (!bestTarget) return;
     b.targetId = bestTarget.id;
 
     // If direct line of sight to target is unobstructed, steer directly at target
@@ -1654,6 +1653,8 @@ export class TankSimulation {
     if (!los.hit) {
       aimPoint = { x: bestTarget.x, y: bestTarget.y };
     } else {
+      const ec = cellAt(bestTarget, this.map);
+      const bestField = bfsDistanceField(ec, this.map);
       const curSteps = bestField[myCell.row * this.map.cols + myCell.col];
       const nbs = neighbors(myCell.col, myCell.row, this.map);
       let nextCell = myCell;

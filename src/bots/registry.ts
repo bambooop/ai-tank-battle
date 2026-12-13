@@ -1,5 +1,6 @@
 import { AbstractPlayer, type BotFactory } from '../sdk/abstract-player.ts';
 import { LaikaBot } from './laika.ts';
+import { EliteLaikaBot, ELITE_LAIKA_META } from './elite-laika.ts';
 import { GeminiContestant, GEMINI_META } from './contestants/gemini.ts';
 import { Gpt62AstraContestant, GPT62ASTRA_META } from './contestants/gpt62astra.ts';
 import { Claude55OpusContestant, CLAUDE55OPUS_META } from './contestants/claude55opus.ts';
@@ -13,6 +14,29 @@ export interface RegisteredBot {
   readonly create: BotFactory;
 }
 
+export type SwarmFillerTier = 'normal' | 'mixed' | 'elite';
+
+export interface TeamFactionDef {
+  readonly id: string;
+  readonly name: string;
+  readonly shortName: string;
+  readonly color: string;
+  readonly badgeBg: string;
+}
+
+export const TEAM_FACTIONS: readonly TeamFactionDef[] = [
+  { id: 'team_red', name: '红方战队', shortName: '红队', color: '#ef4444', badgeBg: 'rgba(239, 68, 68, 0.92)' },
+  { id: 'team_blue', name: '蓝方战队', shortName: '蓝队', color: '#3b82f6', badgeBg: 'rgba(59, 130, 246, 0.92)' },
+  { id: 'team_green', name: '绿方战队', shortName: '绿队', color: '#10b981', badgeBg: 'rgba(16, 185, 129, 0.92)' },
+  { id: 'team_gold', name: '黄方战队', shortName: '黄队', color: '#f59e0b', badgeBg: 'rgba(245, 158, 11, 0.92)' },
+];
+
+export interface TeamSlotEntry {
+  readonly uid: string;
+  readonly botId: string; // 'human' or any ALL_BOTS id
+  readonly teamId: string; // 'team_red' | 'team_blue' | 'team_green' | 'team_gold'
+}
+
 /** Real AI contestants currently registered in the arena (no placeholder bots). */
 export const CONTESTANTS: readonly RegisteredBot[] = [
   { id: 'gemini4neon', meta: GEMINI_META, create: () => new GeminiContestant() },
@@ -21,6 +45,12 @@ export const CONTESTANTS: readonly RegisteredBot[] = [
   { id: 'gpt6.3astra', meta: GPT63ASTRA_META, create: () => new Gpt63AstraContestant() },
   { id: 'trinity_fusion', meta: TRINITY_FUSION_META, create: () => new TrinityFusionContestant() },
 ];
+
+export const ELITE_LAIKA_ENTRY: RegisteredBot = {
+  id: 'elite_laika',
+  meta: ELITE_LAIKA_META,
+  create: () => new EliteLaikaBot(),
+};
 
 export const LAIKA_ENTRY: RegisteredBot = {
   id: 'laika',
@@ -35,7 +65,11 @@ export const LAIKA_ENTRY: RegisteredBot = {
   create: () => new LaikaBot(),
 };
 
-export const ALL_BOTS: readonly RegisteredBot[] = [...CONTESTANTS, LAIKA_ENTRY];
+export const ALL_BOTS: readonly RegisteredBot[] = [...CONTESTANTS, ELITE_LAIKA_ENTRY, LAIKA_ENTRY];
+
+export function isEliteLaikaId(id: string): boolean {
+  return id === 'elite_laika' || id.startsWith('elite_');
+}
 
 export function getBotById(id: string): RegisteredBot | undefined {
   const normalized =
@@ -49,8 +83,28 @@ export function getBotById(id: string): RegisteredBot | undefined {
       ? 'gpt6.3astra'
       : id === 'fusion' || id === 'trinity' || id === 'trinity-fusion' || id === 'trinity_fusion'
       ? 'trinity_fusion'
+      : id === 'elite' || id === 'elitelaika' || id === 'elite-laika' || id === 'elite_laika'
+      ? 'elite_laika'
       : id;
   return ALL_BOTS.find((b) => b.id === normalized);
+}
+
+export function clonePlayerWithIdentity(
+  bot: AbstractPlayer,
+  id: string,
+  name: string,
+  shortName: string,
+  color?: string
+): AbstractPlayer {
+  return Object.assign(bot, {
+    meta: {
+      ...bot.meta,
+      id,
+      name,
+      shortName,
+      color: color ?? bot.meta.color,
+    },
+  });
 }
 
 export function createLaikaClone(
@@ -62,6 +116,18 @@ export function createLaikaClone(
   const bot = new LaikaBot(id, name, shortName);
   return Object.assign(bot, {
     meta: { ...bot.meta, id, name, shortName, color, isBoss: false },
+  });
+}
+
+export function createEliteLaikaClone(
+  id: string,
+  name: string,
+  color: string = '#b91c1c',
+  shortName: string = name
+): AbstractPlayer {
+  const bot = new EliteLaikaBot(id, name, shortName, color);
+  return Object.assign(bot, {
+    meta: { ...bot.meta, id, name, shortName, color, isBoss: true },
   });
 }
 
@@ -101,37 +167,38 @@ export function buildFourTankRoster(selectedIds?: readonly string[]): AbstractPl
   return roster;
 }
 
-const FFA20_PALETTE = [
+const FFA_PALETTE = [
   '#e87d2e', '#3485e6', '#2ecc71', '#e03131', '#f59f00',
   '#12b886', '#f06595', '#5c7cfa', '#82c91e', '#fd7e14',
   '#22b8cf', '#fa5252', '#40c057', '#fab005', '#4c6ef5',
   '#e64980', '#15aabf', '#94d82d', '#ffffff',
 ];
 
-function pickContestantBots(selectedIds?: readonly string[]): RegisteredBot[] {
+function pickSwarmBots(selectedIds?: readonly string[]): RegisteredBot[] {
   if (!selectedIds || selectedIds.length === 0) return [...CONTESTANTS];
   const wanted = new Set(selectedIds);
-  const picked = CONTESTANTS.filter((c) => wanted.has(c.id));
+  const picked = ALL_BOTS.filter((c) => wanted.has(c.id));
   return picked.length > 0 ? picked : CONTESTANTS.slice(0, 1);
 }
 
 /**
- * Build a 20-tank Free-For-All (or Allied Models vs FFA) roster:
- * - Includes selected CONTESTANTS (defaults to all) + Laika fillers up to 20.
- * - When `allySelected` is true and >= 2 models are selected, those models share team `'models_ally'`
- *   while every Laika filler remains solo (`teams[id] = id`).
+ * Build a scalable 20..50-tank Free-For-All (or Allied Models vs FFA) roster:
+ * - Includes selected models + Normal / Mixed / Elite Laika fillers up to `totalTanks` (default 20, up to 60).
  */
 export function buildTwentyTankFfaRoster(
   selectedIds?: readonly string[],
-  allySelected = false
+  allySelected = false,
+  totalTanks = 20,
+  fillerTier: SwarmFillerTier = 'normal'
 ): {
   players: AbstractPlayer[];
   teams?: Record<string, string>;
   targetIds: string[];
 } {
-  const chosen = pickContestantBots(selectedIds);
+  const chosen = pickSwarmBots(selectedIds);
   const players: AbstractPlayer[] = chosen.map((c) => c.create());
   const targetIds = players.map((p) => p.meta.id);
+  const cap = Math.max(players.length + 1, Math.min(60, Math.round(totalTanks)));
   const useAlly = allySelected && players.length >= 2;
   const teams: Record<string, string> | undefined = useAlly ? {} : undefined;
 
@@ -139,10 +206,14 @@ export function buildTwentyTankFfaRoster(
     for (const p of players) teams[p.meta.id] = 'models_ally';
   }
 
-  for (let i = 1; players.length < 20; i++) {
-    const color = FFA20_PALETTE[(i - 1) % FFA20_PALETTE.length];
-    const id = `laika_ffa_${i}`;
-    players.push(createLaikaClone(id, `Laika #${i}`, color, `#${i}`));
+  for (let i = 1; players.length < cap; i++) {
+    const useElite = fillerTier === 'elite' || (fillerTier === 'mixed' && i % 4 === 1);
+    const color = useElite ? '#b91c1c' : FFA_PALETTE[(i - 1) % FFA_PALETTE.length];
+    const id = useElite ? `elite_ffa_${i}` : `laika_ffa_${i}`;
+    const bot = useElite
+      ? createEliteLaikaClone(id, `精英 #${i}`, color, `E${i}`)
+      : createLaikaClone(id, `Laika #${i}`, color, `#${i}`);
+    players.push(bot);
     if (teams) teams[id] = id;
   }
 
@@ -150,23 +221,23 @@ export function buildTwentyTankFfaRoster(
 }
 
 /**
- * Build a 20-tank Targeted Hunter-Swarm roster:
- * - Includes selected CONTESTANTS (defaults to all; auto-supports any future models).
- * - When `allySelected` is true and >= 2 models are selected, those models share team `'models_ally'`;
- *   otherwise each model is solo (`teams[id] = id`).
- * - Remaining slots up to 20 are Laika hunters sharing team `'hunters'` so they ONLY target
- *   the contestant models, while `friendlyFire: true` keeps all bullets/lasers/mines lethal to everyone.
+ * Build a scalable 20..50-tank Targeted Hunter-Swarm roster:
+ * - Remaining slots up to `totalTanks` (default 20, up to 60) are Normal / Mixed / Elite Laika hunters
+ *   sharing team `'hunters'` so they ONLY target the selected models, while `friendlyFire: true` keeps live crossfire!
  */
 export function buildTwentyTankHuntRoster(
   selectedIds?: readonly string[],
-  allySelected = false
+  allySelected = false,
+  totalTanks = 20,
+  fillerTier: SwarmFillerTier = 'normal'
 ): {
   players: AbstractPlayer[];
   teams: Record<string, string>;
   targetIds: string[];
 } {
-  const chosen = pickContestantBots(selectedIds);
+  const chosen = pickSwarmBots(selectedIds);
   const players: AbstractPlayer[] = chosen.map((c) => c.create());
+  const cap = Math.max(players.length + 1, Math.min(60, Math.round(totalTanks)));
   const teams: Record<string, string> = {};
   const targetIds: string[] = [];
   const useAlly = allySelected && players.length >= 2;
@@ -176,10 +247,14 @@ export function buildTwentyTankHuntRoster(
     targetIds.push(p.meta.id);
   }
 
-  for (let i = 1; players.length < 20; i++) {
-    const color = FFA20_PALETTE[(i - 1) % FFA20_PALETTE.length];
-    const id = `hunter_${i}`;
-    players.push(createLaikaClone(id, `猎犬 #${i}`, color, `H${i}`));
+  for (let i = 1; players.length < cap; i++) {
+    const useElite = fillerTier === 'elite' || (fillerTier === 'mixed' && i % 4 === 1);
+    const color = useElite ? '#b91c1c' : FFA_PALETTE[(i - 1) % FFA_PALETTE.length];
+    const id = useElite ? `elite_hunter_${i}` : `hunter_${i}`;
+    const bot = useElite
+      ? createEliteLaikaClone(id, `精英猎犬 #${i}`, color, `E${i}`)
+      : createLaikaClone(id, `猎犬 #${i}`, color, `H${i}`);
+    players.push(bot);
     teams[id] = 'hunters';
   }
 

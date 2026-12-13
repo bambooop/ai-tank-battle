@@ -327,7 +327,7 @@ body,
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  justify-content: safe center;
   padding: clamp(20px, 4vw, 48px);
   overflow-y: auto;
 }
@@ -1320,4 +1320,171 @@ body,
   background: rgba(214, 69, 58, 0.9);
   color: #ffffff;
   letter-spacing: 0.04em;
+}
+
+/* ================= 4-Faction Multi-Team Builder & Standings ================= */
+
+.team-factions-grid {
+  width: min(100%, 1020px);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(215px, 1fr));
+  gap: 12px;
+  margin: 8px 0 20px;
+}
+
+.team-faction-box {
+  background: rgba(255, 255, 255, 0.04);
+  border: 1.5px solid rgba(255, 255, 255, 0.11);
+  border-radius: 13px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.team-faction-box.editing {
+  box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.22);
+}
+
+.team-faction-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  cursor: pointer;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.team-faction-title {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 13.5px;
+  font-weight: 800;
+}
+
+.team-faction-count {
+  font-size: 11.5px;
+  font-weight: 700;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.team-member-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 40px;
+}
+
+.team-member-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: var(--bg-dark-card);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 9px;
+  padding: 5px 8px;
+}
+
+.team-member-icon {
+  width: 30px;
+  height: 30px;
+  border-radius: 6px;
+  background: var(--bg-cream);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.team-member-name {
+  font-size: 12.5px;
+  font-weight: 700;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.team-member-remove {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: none;
+  background: rgba(255, 255, 255, 0.1);
+  color: rgba(255, 255, 255, 0.8);
+  font-size: 12px;
+  font-weight: 800;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.team-member-remove:hover {
+  background: rgba(239, 68, 68, 0.85);
+  color: #ffffff;
+}
+
+.team-empty-hint {
+  font-size: 11.5px;
+  color: rgba(255, 255, 255, 0.38);
+  text-align: center;
+  padding: 10px 4px;
+}
+
+.team-standings-bar {
+  width: min(980px, 100%);
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(195px, 1fr));
+  gap: 12px;
+  margin-top: 18px;
+}
+
+.team-standing-card {
+  background: var(--bg-dark-card);
+  border-radius: 12px;
+  padding: 12px 15px;
+  border-left: 5px solid #ef4444;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.team-standing-left {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.team-standing-name {
+  font-size: 15px;
+  font-weight: 900;
+}
+
+.team-standing-sub {
+  font-size: 12px;
+  color: #9aa0b2;
+}
+
+.team-standing-pts {
+  font-size: 26px;
+  font-weight: 900;
+  color: #ffffff;
+}
+
+.team-pill-tag {
+  display: inline-block;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10.5px;
+  font-weight: 800;
+  color: #ffffff;
+  margin-right: 4px;
+  flex-shrink: 0;
 }

@@ -58,6 +58,43 @@ export function laikaSvg(size = 64): string {
 }
 
 /**
+ * Vector SVG of Elite Laika — Crimson-Obsidian Apex Cyber-Hound Boss with gold reactor crest & dual blazing eyes.
+ */
+export function eliteLaikaSvg(size = 64): string {
+  return `
+<svg width="${size}" height="${size}" viewBox="0 0 100 100" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!-- Blazing Crown / Cyber Ears -->
+  <path d="M29 29 L22 7 L42 19 Z" fill="#7f1d1d" stroke="#141115" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M50 21 L59 5 L65 24 Z" fill="#b91c1c" stroke="#141115" stroke-width="3" stroke-linejoin="round"/>
+  <path d="M42 18 L47 8 L52 19 Z" fill="#f59e0b" stroke="#141115" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- Armored Tail -->
+  <path d="M27 65 C13 61 12 73 22 78" stroke="#991b1b" stroke-width="7.5" stroke-linecap="round"/>
+  <path d="M27 65 C13 61 12 73 22 78" stroke="#fbbf24" stroke-width="2.2" stroke-linecap="round"/>
+  <!-- Crimson-Obsidian Body -->
+  <path d="M26 52 C23 68 27 84 36 86 L67 86 C72 84 73 68 68 52 L61 43 L35 43 Z" fill="#23181c" stroke="#120f12" stroke-width="3.2" stroke-linejoin="round"/>
+  <path d="M28 55 L36 45 L60 45 L67 55 L63 72 L32 72 Z" fill="#991b1b" stroke="#120f12" stroke-width="2.2"/>
+  <!-- Golden Apex Reactor Core -->
+  <polygon points="48,46 56,56 48,68 40,56" fill="#181216" stroke="#f59e0b" stroke-width="2.4"/>
+  <circle cx="48" cy="57" r="4.2" fill="#fbbf24"/>
+  <circle cx="48" cy="57" r="1.8" fill="#fffbeb"/>
+  <!-- Gold-Trimmed Cyber Front Leg -->
+  <rect x="36" y="76" width="8.5" height="16" rx="2" fill="#f59e0b" stroke="#120f12" stroke-width="2.2"/>
+  <path d="M32 90 L48 90 L44 96 L36 96 Z" fill="#dc2626" stroke="#120f12" stroke-width="2"/>
+  <!-- Back Paw -->
+  <rect x="61" y="75" width="9.5" height="16" rx="4" fill="#7f1d1d" stroke="#120f12" stroke-width="2.4"/>
+  <!-- Armored Wolf Head & Snout -->
+  <path d="M29 28 C29 18 42 15 56 19 L76 28 C80 30 81 37 75 43 C69 48 56 49 44 46 C33 44 28 37 29 28 Z" fill="#b91c1c" stroke="#120f12" stroke-width="3.2" stroke-linejoin="round"/>
+  <path d="M33 27 L53 22 L66 28 L52 33 Z" fill="#23181c"/>
+  <!-- Nose -->
+  <ellipse cx="76" cy="31" rx="4.4" ry="3.3" fill="#fbbf24" stroke="#120f12" stroke-width="1.5"/>
+  <!-- Blazing Golden-Crimson Visor Eye -->
+  <path d="M46 26 L61 29 L53 35 Z" fill="#120f12"/>
+  <circle cx="54" cy="30" r="3.1" fill="#fbbf24"/>
+  <circle cx="54.6" cy="29.4" r="1.3" fill="#ffffff"/>
+</svg>`.trim();
+}
+
+/**
  * 1:1 vector SVG of each of the 11 Episode 6 power-up icons (used in the Power-ups guide and HUD).
  */
 export function weaponIconSvg(type: WeaponType, size = 48): string {

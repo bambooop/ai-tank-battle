@@ -6,9 +6,11 @@ declare const process: {
 import { TankSimulation } from '../src/engine/simulation.ts';
 import { CONTEST_PROFILE, compareMatchStats, computeKdRatio } from '../src/engine/rules.ts';
 import { LaikaBot } from '../src/bots/laika.ts';
+import { EliteLaikaBot } from '../src/bots/elite-laika.ts';
 import {
   ALL_BOTS,
   buildFourTankRoster,
+  createEliteLaikaClone,
   createLaikaClone,
   getBotById,
 } from '../src/bots/registry.ts';
@@ -21,9 +23,11 @@ function runHeadlessRound(sim: TankSimulation): void {
 }
 
 function cmdDuel(args: string[]): void {
-  const botId = args[0] ?? 'gemini4neon';
-  const rounds = Math.max(1, Number(args[1] ?? 10) || 10);
-  const baseSeed = Number(args[2] ?? 202601) || 202601;
+  const useEliteBoss = args.includes('--elite');
+  const pos = args.filter((a) => !a.startsWith('--'));
+  const botId = pos[0] ?? 'gemini4neon';
+  const rounds = Math.max(1, Number(pos[1] ?? 10) || 10);
+  const baseSeed = Number(pos[2] ?? 202601) || 202601;
 
   const entry = getBotById(botId);
   if (!entry) {
@@ -38,14 +42,17 @@ function cmdDuel(args: string[]): void {
   let totalDur = 0;
   let cAvgMs = 0;
   let lAvgMs = 0;
+  const bossLabel = useEliteBoss ? 'Elite Laika' : 'Laika';
 
-  console.log(`\n=== 第一关 · 闯关评测: ${entry.meta.name} vs Laika (${rounds} 局, seed=${baseSeed}) ===\n`);
+  console.log(`\n=== 第一关 · 闯关评测: ${entry.meta.name} vs ${bossLabel} (${rounds} 局, seed=${baseSeed}) ===\n`);
 
   for (let r = 0; r < rounds; r++) {
     const challenger = entry.id === 'laika'
       ? createLaikaClone('laika_challenger', 'Laika-Challenger', '#e87d2e')
+      : entry.id === 'elite_laika' && useEliteBoss
+      ? createEliteLaikaClone('elite_challenger', 'Elite-Challenger', '#06b6d4', '精英A')
       : entry.create();
-    const laika = new LaikaBot();
+    const laika = useEliteBoss ? new EliteLaikaBot() : new LaikaBot();
     const sim = new TankSimulation({
       seed: baseSeed + r * 137,
       roundIndex: r,
@@ -179,6 +186,8 @@ function cmdTournament(args: string[]): void {
 
 function cmdSwarm(args: string[]): void {
   const isFfa = args.includes('--ffa');
+  const useElite = args.includes('--elite');
+  const useMixed = args.includes('--mixed');
   const friendlyFire = args.includes('--ff') || isFfa;
   const positional = args.filter((a) => !a.startsWith('--'));
   const botId = positional[0] ?? 'gemini4neon';
@@ -213,10 +222,15 @@ function cmdSwarm(args: string[]): void {
     const hero =
       entry.id === 'laika'
         ? createLaikaClone('laika_hero', 'Laika-Hero', '#8f44d8')
+        : entry.id === 'elite_laika'
+        ? createEliteLaikaClone('elite_hero', 'Elite-Hero', '#06b6d4', '精英王')
         : entry.create();
-    const hunters = Array.from({ length: count }, (_, idx) =>
-      createLaikaClone(`hunter_${idx + 1}`, `L${idx + 1}`, '#333742')
-    );
+    const hunters = Array.from({ length: count }, (_, idx) => {
+      const isEliteHunter = useElite || (useMixed && idx % 4 === 0);
+      return isEliteHunter
+        ? createEliteLaikaClone(`elite_hunter_${idx + 1}`, `E${idx + 1}`, '#b91c1c', `E${idx + 1}`)
+        : createLaikaClone(`hunter_${idx + 1}`, `L${idx + 1}`, '#333742');
+    });
     const players = [hero, ...hunters];
     const teams: Record<string, string> | undefined = isFfa
       ? undefined
