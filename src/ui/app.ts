@@ -84,6 +84,10 @@ export class TankBattleApp {
   private selectedSwarmIds: string[] = CONTESTANTS.map((c) => c.id);
   private swarmModelsAllied = true;
   private selectedRoyaleIds: string[] = CONTESTANTS.slice(0, 4).map((c) => c.id);
+  private selectedHumanOpponents: string[] = [
+    ...CONTESTANTS.slice(0, 2).map((c) => c.id),
+    'laika',
+  ];
   private selectedDuelIds: [string, string] = [
     CONTESTANTS[0]?.id ?? 'laika',
     CONTESTANTS[1]?.id ?? 'laika',
@@ -230,12 +234,7 @@ export class TankBattleApp {
       this.currentRound = 1;
       const human = new HumanPlayer(this.humanInput);
       this.activeHumanPlayer = human;
-      const aiPool: AbstractPlayer[] = [
-        ...CONTESTANTS.slice(0, 2).map((c) => c.create()),
-        new LaikaBot(),
-        createLaikaClone('laika_orange', 'Laika · 烈焰', '#e87d2e'),
-      ];
-      this.setupRoster([human, ...aiPool.slice(0, 3)]);
+      this.rebuildHumanRoyaleLineup();
       this.screen = 'lineup';
       this.renderScreen();
       return;
@@ -273,6 +272,35 @@ export class TankBattleApp {
     }
     this.selectedRoyaleIds = validIds;
     this.setupRoster(buildFourTankRoster(validIds));
+  }
+
+  private rebuildHumanRoyaleLineup(): void {
+    const human = this.activeHumanPlayer ?? new HumanPlayer(this.humanInput);
+    this.activeHumanPlayer = human;
+    const pool = [...CONTESTANTS, LAIKA_ENTRY];
+    const validIds = this.selectedHumanOpponents.filter((id) => pool.some((c) => c.id === id)).slice(0, 3);
+    if (validIds.length === 0) validIds.push('laika');
+    this.selectedHumanOpponents = validIds;
+    const aiOpponents: AbstractPlayer[] = [];
+    const usedIds = new Set<string>();
+    for (const id of validIds) {
+      const entry = pool.find((x) => x.id === id);
+      if (!entry || usedIds.has(entry.id)) continue;
+      usedIds.add(entry.id);
+      aiOpponents.push(entry.create());
+    }
+    const fillers: Array<[string, string, string]> = [
+      ['laika', 'Laika', '#333742'],
+      ['laika_orange', 'Laika · 烈焰', '#e87d2e'],
+      ['laika_blue', 'Laika · 霜蓝', '#3485e6'],
+    ];
+    for (const [id, name, color] of fillers) {
+      if (aiOpponents.length >= 3) break;
+      if (usedIds.has(id)) continue;
+      usedIds.add(id);
+      aiOpponents.push(id === 'laika' ? new LaikaBot() : createLaikaClone(id, name, color));
+    }
+    this.setupRoster([human, ...aiOpponents]);
   }
 
   private rebuildDuelLineup(): void {
@@ -756,7 +784,7 @@ export class TankBattleApp {
               1:1 复刻视频第二关：可自由挑选任意 4 位模型同场 10 局混战（缺额自动由 Laika 补位），击杀 +1 分、唯一存活 +2 分，结束后展示「全场数据」。
             </div>
             <div class="mode-icons">
-              ${buildFourTankRoster().map((p) => (p.meta.isBoss ? laikaSvg(34) : tankSvg(p.meta.color, 32))).join('')}
+              ${buildFourTankRoster(this.selectedRoyaleIds).map((p) => (p.meta.isBoss ? laikaSvg(34) : tankSvg(p.meta.color, 32))).join('')}
             </div>
           </button>
 
@@ -837,9 +865,9 @@ export class TankBattleApp {
               <span class="mode-tag">玩家混战</span>
               <span style="font-size:12px;color:#8a8e9c;">5 局</span>
             </div>
-            <div class="mode-title">我 + ${CONTESTANTS.slice(0, 2).map((c) => c.meta.shortName).join(' + ')} 混战</div>
+            <div class="mode-title">我 + 3× 自定义 AI 混战</div>
             <div class="mode-desc">
-              亲自加入 20×10 迷宫四人混战，与 ${CONTESTANTS.slice(0, 2).map((c) => c.meta.shortName).join('、')} 及 Laika 争夺十一种道具，体验高强度反弹乱斗。
+              亲自加入 20×10 迷宫四人混战，可自由挑选任意 3 位 AI 对手（含 Trinity Fusion、GPT 6.3、Opus 5.5 等）争夺十一种道具。
             </div>
             <div class="mode-icons">
               ${tankSvg('#2ecc71', 32)}
@@ -1029,6 +1057,36 @@ export class TankBattleApp {
       `
       : '';
 
+    const isHumanRoyaleMode = this.mode === 'human_royale';
+    const humanRoyalePickerHtml = isHumanRoyaleMode
+      ? `
+        <div class="swarm-picker-bar">
+          <div class="swarm-picker-group">
+            <span class="swarm-picker-label">选择 3 位 AI 对手（已选 ${this.selectedHumanOpponents.length}/3 位）：</span>
+            <div class="swarm-picker-chips">
+              ${royalePool
+                .map((c) => {
+                  const active = this.selectedHumanOpponents.includes(c.id);
+                  return `
+                    <button class="swarm-pick-chip ${active ? 'active' : ''}" data-human-opp="${c.id}">
+                      <span class="swarm-pick-dot" style="background:${c.meta.color};"></span>
+                      <span>${c.meta.shortName}</span>
+                      <span class="swarm-pick-mark">${active ? '✓' : '+'}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+          <div class="swarm-picker-hint">${
+            this.selectedHumanOpponents.length >= 3
+              ? '已满 3 位对手：点击其他模型将替换最早选中的对手'
+              : `当前已选 ${this.selectedHumanOpponents.length} 位对手，空位自动由 Laika 补位`
+          }</div>
+        </div>
+      `
+      : '';
+
     const isDuelMode = this.mode === 'ai_duel';
     const duelPool = [...CONTESTANTS, LAIKA_ENTRY];
     const duelPickerHtml = isDuelMode
@@ -1076,6 +1134,7 @@ export class TankBattleApp {
         <p class="dark-sub">${sub}</p>
         ${swarmPickerHtml}
         ${royalePickerHtml}
+        ${humanRoyalePickerHtml}
         ${duelPickerHtml}
 
         <div class="lineup-grid ${isSwarmMode ? 'swarm-lineup' : ''}">
@@ -1119,6 +1178,24 @@ export class TankBattleApp {
           this.selectedRoyaleIds = [...this.selectedRoyaleIds, id];
         }
         this.rebuildRoyaleLineup();
+        this.renderLineup();
+      });
+    });
+
+    this.root.querySelectorAll<HTMLElement>('[data-human-opp]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.getAttribute('data-human-opp');
+        if (!id) return;
+        const exists = this.selectedHumanOpponents.includes(id);
+        if (exists) {
+          if (this.selectedHumanOpponents.length <= 1) return;
+          this.selectedHumanOpponents = this.selectedHumanOpponents.filter((x) => x !== id);
+        } else if (this.selectedHumanOpponents.length >= 3) {
+          this.selectedHumanOpponents = [...this.selectedHumanOpponents.slice(1), id];
+        } else {
+          this.selectedHumanOpponents = [...this.selectedHumanOpponents, id];
+        }
+        this.rebuildHumanRoyaleLineup();
         this.renderLineup();
       });
     });

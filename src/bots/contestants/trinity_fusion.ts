@@ -356,7 +356,7 @@ function projectBullet(ctx: BotContext, arena: Arena, bullet: BulletObservation,
   let dx = Math.cos(bullet.angle);
   let dy = Math.sin(bullet.angle);
   let elapsed = start * STEP;
-  let index = start;
+  let index = Math.floor(start);
   const frag = bullet.kind === 'frag';
   for (let bounce = 0; bounce < 18 && elapsed < finish - 1e-7; bounce++) {
     const hit = arena.ray(originX, originY, dx, dy, (finish - elapsed) * bullet.speed, bullet.radius);
@@ -486,7 +486,9 @@ function forecast(ctx: BotContext, arena: Arena, released: Map<number, number>, 
       if (holder) orbit(ctx, arena, bullet, frames, immune, holder, contacts, lock);
       continue;
     }
-    if (bullet.kind === 'homing' && bullet.targetId === self.id && distSq(self, bullet) < (arena.royale ? 345 : 390) ** 2) {
+    if (bullet.kind === 'homing' &&
+        (bullet.targetId === self.id || (bullet.targetId === null && bullet.ownerId !== self.id && self.camoRemaining <= 0)) &&
+        distSq(self, bullet) < (arena.royale ? 380 : 460) ** 2) {
       (seekers ??= []).push({ x: bullet.x, y: bullet.y, angle: bullet.angle, safe: immune,
         magnet: self.magnetRemaining, remaining: bullet.remaining });
       continue;
@@ -542,10 +544,12 @@ function risk(frame: Frame, pose: Pose, cosine: number, sine: number, royale: bo
 }
 
 function safeCharge(ctx: BotContext, arena: Arena, pose: TankPose, duration: number, released: Map<number, number>, contacts: Contacts): boolean {
-  const lock = { pose, duration: duration + ctx.dt, cosine: Math.cos(pose.angle), sine: Math.sin(pose.angle), hit: false };
+  const { self } = ctx;
+  const unfreezePad = self.hasShield || self.divineShieldRemaining > duration ? 0 : 0.08;
+  const lock = { pose, duration: duration + ctx.dt + unfreezePad, cosine: Math.cos(pose.angle), sine: Math.sin(pose.angle), hit: false };
   const { frames, seekers } = forecast(ctx, arena, released, contacts, lock);
   if (lock.hit) return false;
-  for (let index = 0; index < Math.ceil(lock.duration / STEP); index++) {
+  for (let index = 0; index < Math.min(SAMPLES, Math.ceil(lock.duration / STEP)); index++) {
     if (risk(frames[index], pose, lock.cosine, lock.sine, arena.royale) >= 9000) return false;
   }
   if (seekers) for (const missile of seekers) {
@@ -721,21 +725,67 @@ function dodge(ctx: BotContext, arena: Arena, forecast: Forecast, objective: Obj
   return plan;
 }
 
-function sweptEscape(ctx: BotContext, arena: Arena, plan: Plan, released: Map<number, number>): Plan {
-  const { self, dt, bullets, tick } = ctx;
-  const immune = Math.max(self.shieldInvuln, self.divineShieldRemaining, self.magnetRemaining);
-  if (self.hasShield || immune > STEP || !bullets.some(bullet => !bullet.capturedBy && distSq(self, bullet) < 38 ** 2)) return plan;
+function sweptEscape(ctx: BotContext, arena: Arena, plan: Plan, released: Map<number, number>, contacts: Contacts): Plan {
+  const { self, dt, bullets, mines, chargingBeams, tick } = ctx;
+  const immune = Math.max(self.shieldInvuln, self.divineShieldRemaining);
+  if (self.hasShield || immune > STEP) return plan;
+  const bulletSafe = Math.max(immune, self.magnetRemaining);
+  const hasNearBullet = bulletSafe <= STEP && bullets.some(bullet => !bullet.capturedBy &&
+    distSq(self, bullet) < (bullet.kind === 'homing' || bullet.kind === 'shard' ? 48 : 38) ** 2);
+  if (!hasNearBullet && !chargingBeams.some(beam => beam.remaining <= STEP + 1e-7) &&
+      !mines.some(mine => mine.armRemaining < STEP && distSq(self, mine) < 45 ** 2)) return plan;
 
   const paths: Beam[][] = [];
+  const homingSeeds: Seeker[] = [];
+  for (const bullet of bullets) {
+    if (!bullet.capturedBy && bullet.kind === 'homing' &&
+        (bullet.targetId === self.id || (bullet.targetId === null && bullet.ownerId !== self.id && self.camoRemaining <= 0)) &&
+        distSq(self, bullet) < 85 ** 2) {
+      const own = bullet.ownerId === self.id;
+      const grace = own ? WEAPONS.homing.selfHitGrace - bullet.age : 0;
+      const safe = own ? Math.max(bulletSafe, grace, (released.get(bullet.id) ?? 0) - ctx.time) : bulletSafe;
+      homingSeeds.push({ x: bullet.x, y: bullet.y, angle: bullet.angle, safe, magnet: self.magnetRemaining, remaining: bullet.remaining });
+    }
+  }
+  const nearMines = mines.filter(m => distSq(self, m) < 88 ** 2);
+  const nearBeams: Array<{ fireTick: number; from: Point; dx: number; dy: number; length: number; radius: number }> = [];
+  for (const beam of chargingBeams) {
+    if (beam.ownerId === self.id || beam.remaining > 6 * STEP + dt) continue;
+    let fireTick = 0;
+    for (let remaining = beam.remaining; remaining > dt; remaining -= dt) fireTick++;
+    if ((fireTick + 1) * dt < immune) continue;
+    for (let segment = 1; segment < beam.points.length; segment++) {
+      const from = segment === 1 ? beam : beam.points[segment - 1];
+      const to = beam.points[segment];
+      if (closestPointOnSegment(self.x, self.y, from.x, from.y, to.x, to.y).distSq < 95 ** 2) {
+        const length = distance(from, to);
+        if (length > 0.001) nearBeams.push({ fireTick, from, dx: (to.x - from.x) / length, dy: (to.y - from.y) / length, length, radius: beam.radius });
+      }
+    }
+  }
+
   const trace = (ticks: number) => {
+    paths.length = ticks;
     for (let index = 0; index < ticks; index++) paths[index] = [];
     for (const bullet of bullets) {
-      if (bullet.capturedBy || bullet.kind === 'homing' ||
+      if (bullet.capturedBy ||
           distSq(self, bullet) > (28 + (bullet.speed + CONTEST_PROFILE.speed) * ticks * dt) ** 2) continue;
       const own = bullet.ownerId === self.id;
-      const grace = own && bullet.kind !== 'shard' ? CONTEST_PROFILE.selfHitGrace - bullet.age : 0;
-      const safe = own ? Math.max(immune, grace, (released.get(bullet.id) ?? 0) - ctx.time) : immune;
+      const homing = bullet.kind === 'homing';
+      if (homing && (bullet.targetId === self.id || (bullet.targetId === null && !own && self.camoRemaining <= 0))) continue;
+      const target = homing && bullet.targetId && contacts.get(bullet.targetId);
+      const grace = own && bullet.kind !== 'shard' ? (homing ? WEAPONS.homing.selfHitGrace : CONTEST_PROFILE.selfHitGrace) - bullet.age : 0;
+      const safe = own ? Math.max(bulletSafe, grace, (released.get(bullet.id) ?? 0) - ctx.time) : bulletSafe;
       if (safe > ticks * dt) continue;
+      if (target) {
+        const missile = { x: bullet.x, y: bullet.y, angle: bullet.angle };
+        for (let index = 0; index < ticks && index * dt < bullet.remaining; index++) {
+          const from = { x: missile.x, y: missile.y };
+          arena.chase(missile, target, dt);
+          if ((index + 1) * dt >= safe) paths[index].push({ from, dx: missile.x - from.x, dy: missile.y - from.y, length: 1, radius: bullet.radius });
+        }
+        continue;
+      }
       let { x, y, radius } = bullet;
       let dx = Math.cos(bullet.angle);
       let dy = Math.sin(bullet.angle);
@@ -759,11 +809,13 @@ function sweptEscape(ctx: BotContext, arena: Arena, plan: Plan, released: Map<nu
   const survival = (drive: number, heading: number): number => {
     let pose: TankPose = self;
     let clearance = 0;
+    const seekers = homingSeeds.length ? homingSeeds.map(s => ({ ...s })) : undefined;
     for (let index = 0; index < paths.length; index++) {
       const turn = clamp(angleDiff(pose.angle, heading) / (TURN * dt), -1, 1);
       pose = nextPose(pose, drive, turn, arena.local[arena.index(pose)]);
       const cosine = Math.cos(pose.angle);
       const sine = Math.sin(pose.angle);
+      const time = (index + 1) * dt;
       let gap = 8;
       for (const { from, dx, dy, length, radius } of paths[index]) {
         if (segBox(from.x, from.y, dx, dy, length, pose, cosine, sine, radius) < Infinity) return index;
@@ -771,6 +823,40 @@ function sweptEscape(ctx: BotContext, arena: Arena, plan: Plan, released: Map<nu
         const relY = from.y - pose.y;
         gap = Math.min(gap, Math.max(Math.abs(relX * cosine + relY * sine) - TANK_HALF_LENGTH,
           Math.abs(relY * cosine - relX * sine) - TANK_HALF_WIDTH) - radius);
+      }
+      if (seekers) {
+        for (const missile of seekers) {
+          if (time > missile.remaining) continue;
+          const ox = missile.x;
+          const oy = missile.y;
+          if (time < missile.magnet && distSq(missile, pose) < WEAPONS.magnet.radius ** 2 && arena.clear(pose, missile, WEAPONS.homing.radius)) {
+            missile.remaining = 0;
+            continue;
+          }
+          arena.chase(missile, pose, dt);
+          if (time >= missile.safe) {
+            const mdx = missile.x - ox;
+            const mdy = missile.y - oy;
+            const mlen = Math.hypot(mdx, mdy);
+            if (mlen > 1e-4 && segBox(ox, oy, mdx / mlen, mdy / mlen, mlen, pose, cosine, sine, WEAPONS.homing.radius) < Infinity) return index;
+            const rx = missile.x - pose.x;
+            const ry = missile.y - pose.y;
+            gap = Math.min(gap, Math.max(Math.abs(rx * cosine + ry * sine) - TANK_HALF_LENGTH,
+              Math.abs(ry * cosine - rx * sine) - TANK_HALF_WIDTH) - WEAPONS.homing.radius);
+          }
+        }
+      }
+      for (const mine of nearMines) {
+        if (time < immune || time <= mine.armRemaining + 1e-7 || time >= mine.life - mine.age) continue;
+        const rx = mine.x - pose.x;
+        const ry = mine.y - pose.y;
+        const mgap = Math.max(Math.abs(rx * cosine + ry * sine) - TANK_HALF_LENGTH,
+          Math.abs(ry * cosine - rx * sine) - TANK_HALF_WIDTH) - mine.triggerRadius * 0.5;
+        if (mgap < 0.5 || rx * rx + ry * ry <= mine.triggerRadius * mine.triggerRadius) return index;
+      }
+      for (const beam of nearBeams) {
+        if (index === beam.fireTick &&
+            segBox(beam.from.x, beam.from.y, beam.dx, beam.dy, beam.length, pose, cosine, sine, beam.radius + 1) < Infinity) return index;
       }
       clearance += gap;
     }
@@ -801,7 +887,7 @@ function returnsToSelf(from: TankPose, cosine: number, sine: number, originX: nu
   return segBox(originX, originY, dx, dy, length, from, cosine, sine, radius + margin, start) < Infinity;
 }
 
-function shotValue(ctx: BotContext, arena: Arena, from: TankPose, angle: number, target: Tank, prediction: Pose): number {
+function shotValue(ctx: BotContext, arena: Arena, from: TankPose, angle: number, target: Tank, prediction: Pose, crossing = false): number {
   const { self } = ctx;
   const laser = self.heldWeapon === 'laser';
   const frag = self.heldWeapon === 'frag';
@@ -823,7 +909,7 @@ function shotValue(ctx: BotContext, arena: Arena, from: TankPose, angle: number,
     if (!laser && !bounce && length < MUZZLE_OFFSET + 1) return -1;
     if (bounce && returnsToSelf(from, cosine, sine, originX, originY, dx, dy, length, traveled, radius, laser)) return -1;
     const start = bounce || laser ? 0 : MUZZLE_OFFSET;
-    for (let model = 0; model < 2; model++) {
+    for (let model = 0; model < (crossing ? 1 : 2); model++) {
       const point = model ? target : prediction;
       const relX = point.x - originX;
       const relY = point.y - originY;
@@ -857,7 +943,7 @@ function aim(ctx: BotContext, target: Tank, arena: Arena, visible: boolean, rang
   const speed = self.heldWeapon === 'frag' ? WEAPONS.frag.speed : CONTEST_PROFILE.shellSpeed;
   const flight = laser ? WEAPONS.laser.chargeTime : Math.max(0, (range - MUZZLE_OFFSET - 14) / speed);
   if (range > (laser ? WEAPONS.laser.maxRange : REACH) || target.divineShieldRemaining > flight + (laser ? 0 : 0.25) ||
-      (!laser && target.magnetRemaining > 0)) return;
+      (!laser && target.magnetRemaining > Math.max(0, flight - 0.15))) return;
   const steady = motion && motion.steady > 16 && visible && !laser && self.shots % 3 !== 0;
   let prediction = lead(target, laser ? flight : Math.min(flight, steady ? 0.45 : 0.14 + (self.shots % 3) * 0.1), arena, motion);
   if (steady) prediction = lead(target, (distance(self, prediction) - MUZZLE_OFFSET - 12) / speed, arena, motion);
@@ -922,16 +1008,22 @@ function railAim(ctx: BotContext, arena: Arena, movement: Map<Tank, Motion>): Ob
       const dx = Math.cos(heading);
       const dy = Math.sin(heading);
       let score = -Math.abs(angleDiff(self.angle, heading)) * 8 - Math.abs(offset) * 0.8;
+      let hitEnemy: Tank | undefined;
+      let hitPoint: Pose | undefined;
       for (let other = 0; other < targets.length; other++) {
         const pose = predicted[other];
         if (segBox(self.x, self.y, dx, dy, Infinity, pose, Math.cos(pose.angle), Math.sin(pose.angle), WEAPONS.railgun.radius) === Infinity) continue;
         const enemy = targets[other];
+        if (!hitEnemy) {
+          hitEnemy = enemy;
+          hitPoint = pose;
+        }
         score += (enemy.hasShield ? 34 : 100) + (enemy.chargingWeapon ? 44 : distSq(enemy, pose) < 25 ? 23 : 0);
         if (segBox(self.x, self.y, dx, dy, Infinity, enemy, Math.cos(enemy.angle), Math.sin(enemy.angle), 6) < Infinity) score += 14;
       }
-      if (score > best) {
+      if (hitEnemy && hitPoint && score > best) {
         best = score;
-        choice = { drive: 0, heading, target, goal: point, visible: true, range, aiming: true };
+        choice = { drive: 0, heading, target: hitEnemy, goal: hitPoint, visible: true, range: distance(self, hitPoint), aiming: true };
       }
     }
   }
@@ -998,7 +1090,10 @@ function destination(ctx: BotContext, arena: Arena, movement: Map<Tank, Motion>)
   let utility = 0;
   for (const pickup of pickups) {
     const value = VALUES[pickup.type];
-    if (value < 0 || (self.hasShield && pickup.type === 'shield') || (visible && range < (value >= 10 ? 138 : 270))) continue;
+    const isHeldPickup = pickup.type === 'laser' || pickup.type === 'railgun' || pickup.type === 'homing' || pickup.type === 'frag' || pickup.type === 'mine';
+    if (value < 0 || (self.hasShield && pickup.type === 'shield') ||
+        (isHeldPickup && self.heldWeapon !== null && value <= VALUES[self.heldWeapon]) ||
+        (visible && range < (value >= 10 ? 138 : 270))) continue;
     const key = arena.index(pickup);
     const steps = field[key];
     const arrival = Math.max(0, Math.max(steps * 57, distance(self, pickup)) - 28) / 102 + 0.08 * steps;
@@ -1135,7 +1230,25 @@ export class TrinityFusionContestant extends AbstractPlayer {
       if ((square < 46 ** 2 || (square < 84 ** 2 && square > previous)) && arena.clear(frag, enemy, WEAPONS.frag.shardRadius)) trigger = true;
     }
     return trigger && !this.prevFire && frag.age >= WEAPONS.frag.manualDetonateMinAge &&
-      (distSq(frag, pose) > 84 ** 2 || ctx.self.divineShieldRemaining > 0.2 || !arena.clear(frag, pose, WEAPONS.frag.shardRadius));
+      (distSq(frag, pose) > 116 ** 2 || ctx.self.divineShieldRemaining > 0.2 || !arena.clear(frag, pose, WEAPONS.frag.shardRadius));
+  }
+
+  private crossingShot(ctx: BotContext, arena: Arena, objective: Objective, pose: TankPose): boolean {
+    const { self, enemies } = ctx;
+    if (self.heldWeapon || self.activeBuff === 'triple' || self.camoRemaining > 0 || self.magnetRemaining > 0 ||
+        (!self.ammo && !ctx.unlimitedAmmo)) return false;
+    const primary = objective.target && this.contacts.get(objective.target.id);
+    const committed = objective.aiming && Math.abs(angleDiff(pose.angle, objective.heading)) < TURN * CONTEST_PROFILE.fireCooldown;
+    for (const enemy of enemies) {
+      const focused = enemy === primary;
+      const square = distSq(pose, enemy);
+      if (square > (focused ? 65 : 185) ** 2 || enemy.magnetRemaining > 0 || enemy.divineShieldRemaining > 0) continue;
+      if (!focused && (enemies.length < 2 || (square > 65 ** 2 && (committed || (!ctx.unlimitedAmmo && self.ammo < 4))))) continue;
+      const flight = (Math.sqrt(square) - MUZZLE_OFFSET - TANK_HALF_WIDTH) / CONTEST_PROFILE.shellSpeed;
+      const prediction = lead(enemy, clamp(flight, ctx.dt, 0.36), arena, this.movement.get(enemy));
+      if (shotValue(ctx, arena, pose, pose.angle, enemy, prediction, true) > (focused ? 86 : 70)) return true;
+    }
+    return false;
   }
 
   private shoot(ctx: BotContext, arena: Arena, objective: Objective, pose: TankPose): boolean {
@@ -1152,7 +1265,8 @@ export class TrinityFusionContestant extends AbstractPlayer {
       const moving = self.vx * cosine + self.vy * sine;
       return moving > (pursuit ? 25 : 57) && !arena.ray(pose.x, pose.y, cosine, sine, pursuit ? 31 : 46, 15);
     }
-    if (!rail && !laser && (target.magnetRemaining > 0 || (self.magnetRemaining > 0 && range > 62))) return false;
+    const estFlight = Math.max(0, (range - MUZZLE_OFFSET - 14) / (self.heldWeapon === 'frag' ? WEAPONS.frag.speed : CONTEST_PROFILE.shellSpeed));
+    if (!rail && !laser && (target.magnetRemaining > Math.max(0, estFlight - 0.15) || (self.magnetRemaining > 0 && range > 62))) return false;
     if (self.heldWeapon === 'homing') {
       return range < 615 && target.divineShieldRemaining <= Math.max(0, (range - 55) / WEAPONS.homing.speed) &&
         Math.abs(angleDiff(pose.angle, bearing(pose, objective.goal))) < 0.5 &&
@@ -1162,9 +1276,16 @@ export class TrinityFusionContestant extends AbstractPlayer {
     if (!aligned && (!arena.swarm || self.heldWeapon || range > 170 || self.camoRemaining > 0.5 ||
         Math.abs(angleDiff(pose.angle, bearing(pose, target))) * range > 27)) return false;
     if (rail) {
-      if (target.divineShieldRemaining > WEAPONS.railgun.chargeTime) return false;
-      const prediction = lead(target, WEAPONS.railgun.chargeTime, arena, this.movement.get(target));
-      if (segBox(pose.x, pose.y, cosine, sine, Infinity, prediction, Math.cos(prediction.angle), Math.sin(prediction.angle), WEAPONS.railgun.radius) === Infinity) return false;
+      let hitsAny = false;
+      for (const en of ctx.enemies) {
+        if (en.divineShieldRemaining > WEAPONS.railgun.chargeTime) continue;
+        const pred = lead(en, WEAPONS.railgun.chargeTime, arena, this.movement.get(en));
+        if (segBox(pose.x, pose.y, cosine, sine, Infinity, pred, Math.cos(pred.angle), Math.sin(pred.angle), WEAPONS.railgun.radius) < Infinity) {
+          hitsAny = true;
+          break;
+        }
+      }
+      if (!hitsAny) return false;
       return safeCharge(ctx, arena, pose, WEAPONS.railgun.chargeTime, this.released, this.contacts);
     }
     if (self.camoRemaining > 0.6 && range > 125 && !laser) return false;
@@ -1206,7 +1327,9 @@ export class TrinityFusionContestant extends AbstractPlayer {
         (arena.swarm && (objective.range < 220 || ctx.enemies.length > 1));
       this.control = hazards ? dodge(ctx, arena, forecast(ctx, arena, this.released, this.contacts), objective, this.control) :
         { drive: objective.drive, heading: objective.heading, until: tick + STEP_TICKS };
-      if (bullets.length) this.control = sweptEscape(ctx, arena, this.control, this.released);
+      if (bullets.length || chargingBeams.length || ctx.mines.length) {
+        this.control = sweptEscape(ctx, arena, this.control, this.released, this.contacts);
+      }
       this.lastBullet = bulletId;
       this.lastBeam = beamId;
       this.nextPlan = tick + (arena.swarm && (chargingBeams.length || objective.range < 95) ? 2 : STEP_TICKS);
@@ -1216,7 +1339,8 @@ export class TrinityFusionContestant extends AbstractPlayer {
     let fire = false;
     if (frag || self.fireCooldown <= ctx.dt) {
       const pose = nextPose(self, drive, turn, arena.local[arena.index(self)]);
-      fire = frag ? this.detonate(ctx, arena, frag, pose) : this.shoot(ctx, arena, objective, pose);
+      fire = frag ? this.detonate(ctx, arena, frag, pose) :
+        this.shoot(ctx, arena, objective, pose) || this.crossingShot(ctx, arena, objective, pose);
       if (fire) this.nextGoal = tick + 1;
     }
     this.prevFire = fire;
