@@ -91,6 +91,14 @@ function cmdDuel(args: string[]): void {
 
 function cmdTournament(args: string[]): void {
   const isMirror = args.includes('--laika-mirror');
+  const botsArg = args.find((a) => a.startsWith('--bots='));
+  const selectedIds = botsArg
+    ? botsArg
+        .slice('--bots='.length)
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean)
+    : undefined;
   const numericArgs = args.filter((a) => !a.startsWith('--'));
   const rounds = Math.max(1, Number(numericArgs[0] ?? 10) || 10);
   const baseSeed = Number(numericArgs[1] ?? 202610) || 202610;
@@ -102,7 +110,7 @@ function cmdTournament(args: string[]): void {
         createLaikaClone('laika_purple', 'Laika · 幽紫', '#8f44d8'),
         createLaikaClone('laika_blue', 'Laika · 霜蓝', '#3485e6'),
       ]
-    : buildFourTankRoster();
+    : buildFourTankRoster(selectedIds);
 
   const stats = new Map<string, ContestantMatchStats>();
   for (const p of roster) {

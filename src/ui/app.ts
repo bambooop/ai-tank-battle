@@ -83,6 +83,7 @@ export class TankBattleApp {
   private activeTargetIds = new Set<string>();
   private selectedSwarmIds: string[] = CONTESTANTS.map((c) => c.id);
   private swarmModelsAllied = true;
+  private selectedRoyaleIds: string[] = CONTESTANTS.slice(0, 4).map((c) => c.id);
   private selectedDuelIds: [string, string] = [
     CONTESTANTS[0]?.id ?? 'laika',
     CONTESTANTS[1]?.id ?? 'laika',
@@ -198,7 +199,7 @@ export class TankBattleApp {
       this.totalRounds = 10;
       this.currentRound = 1;
       this.activeHumanPlayer = null;
-      this.setupRoster(buildFourTankRoster());
+      this.rebuildRoyaleLineup();
       this.screen = 'lineup';
       this.renderScreen();
       return;
@@ -262,6 +263,16 @@ export class TankBattleApp {
     const challenger = CONTESTANTS[index].create();
     this.setupRoster([challenger, new LaikaBot()]);
     this.launchRound();
+  }
+
+  private rebuildRoyaleLineup(): void {
+    const pool = [...CONTESTANTS, LAIKA_ENTRY];
+    const validIds = this.selectedRoyaleIds.filter((id) => pool.some((c) => c.id === id)).slice(0, 4);
+    if (validIds.length === 0 && pool.length > 0) {
+      validIds.push(pool[0].id);
+    }
+    this.selectedRoyaleIds = validIds;
+    this.setupRoster(buildFourTankRoster(validIds));
   }
 
   private rebuildDuelLineup(): void {
@@ -742,7 +753,7 @@ export class TankBattleApp {
             </div>
             <div class="mode-title">${CONTESTANTS.length === 1 ? `${CONTESTANTS[0].meta.shortName} vs 3× Laika 混战` : '四人 AI 10 局大乱斗'}</div>
             <div class="mode-desc">
-              1:1 复刻视频第二关：四台实战坦克同场 10 局混战（缺额自动由 Laika 补位），击杀 +1 分、唯一存活 +2 分，结束后展示「全场数据」。
+              1:1 复刻视频第二关：可自由挑选任意 4 位模型同场 10 局混战（缺额自动由 Laika 补位），击杀 +1 分、唯一存活 +2 分，结束后展示「全场数据」。
             </div>
             <div class="mode-icons">
               ${buildFourTankRoster().map((p) => (p.meta.isBoss ? laikaSvg(34) : tankSvg(p.meta.color, 32))).join('')}
@@ -987,6 +998,37 @@ export class TankBattleApp {
       `
       : '';
 
+    const isRoyaleMode = this.mode === 'stage2_royale';
+    const royalePool = [...CONTESTANTS, LAIKA_ENTRY];
+    const royalePickerHtml = isRoyaleMode
+      ? `
+        <div class="swarm-picker-bar">
+          <div class="swarm-picker-group">
+            <span class="swarm-picker-label">出战阵容（已选 ${this.selectedRoyaleIds.length}/4 位）：</span>
+            <div class="swarm-picker-chips">
+              ${royalePool
+                .map((c) => {
+                  const active = this.selectedRoyaleIds.includes(c.id);
+                  return `
+                    <button class="swarm-pick-chip ${active ? 'active' : ''}" data-royale-bot="${c.id}">
+                      <span class="swarm-pick-dot" style="background:${c.meta.color};"></span>
+                      <span>${c.meta.shortName}</span>
+                      <span class="swarm-pick-mark">${active ? '✓' : '+'}</span>
+                    </button>
+                  `;
+                })
+                .join('')}
+            </div>
+          </div>
+          <div class="swarm-picker-hint">${
+            this.selectedRoyaleIds.length >= 4
+              ? '已满 4 位：点击其他模型将自动替换最早选中的选手，也可点击已选模型取消'
+              : `当前已选 ${this.selectedRoyaleIds.length} 位，剩余 ${4 - this.selectedRoyaleIds.length} 个席位自动由 Laika 补位`
+          }</div>
+        </div>
+      `
+      : '';
+
     const isDuelMode = this.mode === 'ai_duel';
     const duelPool = [...CONTESTANTS, LAIKA_ENTRY];
     const duelPickerHtml = isDuelMode
@@ -1033,6 +1075,7 @@ export class TankBattleApp {
         <h1 class="dark-title">${title}</h1>
         <p class="dark-sub">${sub}</p>
         ${swarmPickerHtml}
+        ${royalePickerHtml}
         ${duelPickerHtml}
 
         <div class="lineup-grid ${isSwarmMode ? 'swarm-lineup' : ''}">
@@ -1061,6 +1104,24 @@ export class TankBattleApp {
         </div>
       </div>
     `;
+
+    this.root.querySelectorAll<HTMLElement>('[data-royale-bot]').forEach((el) => {
+      el.addEventListener('click', () => {
+        const id = el.getAttribute('data-royale-bot');
+        if (!id) return;
+        const exists = this.selectedRoyaleIds.includes(id);
+        if (exists) {
+          if (this.selectedRoyaleIds.length <= 1) return;
+          this.selectedRoyaleIds = this.selectedRoyaleIds.filter((x) => x !== id);
+        } else if (this.selectedRoyaleIds.length >= 4) {
+          this.selectedRoyaleIds = [...this.selectedRoyaleIds.slice(1), id];
+        } else {
+          this.selectedRoyaleIds = [...this.selectedRoyaleIds, id];
+        }
+        this.rebuildRoyaleLineup();
+        this.renderLineup();
+      });
+    });
 
     this.root.querySelectorAll<HTMLElement>('[data-duel-bot]').forEach((el) => {
       el.addEventListener('click', () => {

@@ -4,6 +4,7 @@ import { GeminiContestant, GEMINI_META } from './contestants/gemini.ts';
 import { Gpt62AstraContestant, GPT62ASTRA_META } from './contestants/gpt62astra.ts';
 import { Claude55OpusContestant, CLAUDE55OPUS_META } from './contestants/claude55opus.ts';
 import { Gpt63AstraContestant, GPT63ASTRA_META } from './contestants/gpt63astra.ts';
+import { TrinityFusionContestant, TRINITY_FUSION_META } from './contestants/trinity_fusion.ts';
 import type { ContestantMetadata } from '../engine/types.ts';
 
 export interface RegisteredBot {
@@ -18,6 +19,7 @@ export const CONTESTANTS: readonly RegisteredBot[] = [
   { id: 'gpt6.2astra', meta: GPT62ASTRA_META, create: () => new Gpt62AstraContestant() },
   { id: 'claude55opus', meta: CLAUDE55OPUS_META, create: () => new Claude55OpusContestant() },
   { id: 'gpt6.3astra', meta: GPT63ASTRA_META, create: () => new Gpt63AstraContestant() },
+  { id: 'trinity_fusion', meta: TRINITY_FUSION_META, create: () => new TrinityFusionContestant() },
 ];
 
 export const LAIKA_ENTRY: RegisteredBot = {
@@ -45,6 +47,8 @@ export function getBotById(id: string): RegisteredBot | undefined {
       ? 'claude55opus'
       : id === 'gpt6.3' || id === 'gpt63' || id === 'gpt63astra' || id === 'astra6.3'
       ? 'gpt6.3astra'
+      : id === 'fusion' || id === 'trinity' || id === 'trinity-fusion' || id === 'trinity_fusion'
+      ? 'trinity_fusion'
       : id;
   return ALL_BOTS.find((b) => b.id === normalized);
 }
@@ -61,9 +65,26 @@ export function createLaikaClone(
   });
 }
 
-/** Build a 4-tank tournament roster from real CONTESTANTS, filling remaining slots with Laika clones. */
-export function buildFourTankRoster(): AbstractPlayer[] {
-  const roster: AbstractPlayer[] = CONTESTANTS.slice(0, 4).map((c) => c.create());
+/** Build a 4-tank tournament roster from selected bot IDs (or default CONTESTANTS), filling remaining slots with Laika clones. */
+export function buildFourTankRoster(selectedIds?: readonly string[]): AbstractPlayer[] {
+  const roster: AbstractPlayer[] = [];
+  const usedIds = new Set<string>();
+
+  if (selectedIds && selectedIds.length > 0) {
+    for (const rawId of selectedIds) {
+      if (roster.length >= 4) break;
+      const entry = getBotById(rawId);
+      if (!entry || usedIds.has(entry.id)) continue;
+      usedIds.add(entry.id);
+      roster.push(entry.create());
+    }
+  } else {
+    for (const c of CONTESTANTS.slice(0, 4)) {
+      usedIds.add(c.id);
+      roster.push(c.create());
+    }
+  }
+
   const fillers: Array<[string, string, string]> = [
     ['laika', 'Laika', '#333742'],
     ['laika_orange', 'Laika · 烈焰', '#e87d2e'],
@@ -73,6 +94,8 @@ export function buildFourTankRoster(): AbstractPlayer[] {
   let idx = 0;
   while (roster.length < 4 && idx < fillers.length) {
     const [id, name, color] = fillers[idx++];
+    if (usedIds.has(id)) continue;
+    usedIds.add(id);
     roster.push(id === 'laika' ? new LaikaBot() : createLaikaClone(id, name, color));
   }
   return roster;
