@@ -39,7 +39,7 @@ export interface TeamSlotEntry {
 
 /** Real AI contestants currently registered in the arena (no placeholder bots). */
 export const CONTESTANTS: readonly RegisteredBot[] = [
-  { id: 'gemini4neon', meta: GEMINI_META, create: () => new GeminiContestant() },
+  { id: 'gemini4carbon', meta: GEMINI_META, create: () => new GeminiContestant() },
   { id: 'gpt6.2astra', meta: GPT62ASTRA_META, create: () => new Gpt62AstraContestant() },
   { id: 'claude55opus', meta: CLAUDE55OPUS_META, create: () => new Claude55OpusContestant() },
   { id: 'gpt6.3astra', meta: GPT63ASTRA_META, create: () => new Gpt63AstraContestant() },
@@ -73,8 +73,8 @@ export function isEliteLaikaId(id: string): boolean {
 
 export function getBotById(id: string): RegisteredBot | undefined {
   const normalized =
-    id === 'gemini'
-      ? 'gemini4neon'
+    id === 'gemini' || id === 'gemini4neon' || id === 'carbon' || id === 'gemini4carbon'
+      ? 'gemini4carbon'
       : id === 'gpt' || id === 'gpt62astra'
       ? 'gpt6.2astra'
       : id === 'claude' || id === 'claude55' || id === 'opus' || id === 'opus5.5' || id === 'claude5.5opus'

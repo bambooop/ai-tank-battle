@@ -411,7 +411,7 @@ export class TankBattleApp {
     } else if (preset === '4way_factions') {
       this.teamBattleSlots = [
         mk('trinity_fusion', 'team_red'),
-        mk('gemini4neon', 'team_red'),
+        mk('gemini4carbon', 'team_red'),
         mk('gpt6.3astra', 'team_blue'),
         mk('gpt6.2astra', 'team_blue'),
         mk('claude55opus', 'team_green'),
@@ -1164,7 +1164,7 @@ export class TankBattleApp {
             </button>
           </div>
           <div class="sdk-hint">
-            CLI 评测：<code>npm run duel -- gemini4neon 20</code> · 规范见 <code>docs/BOT_PROMPT.md</code>
+            CLI 评测：<code>npm run duel -- gemini4carbon 20</code> · 规范见 <code>docs/BOT_PROMPT.md</code>
           </div>
         </div>
 
